@@ -76,6 +76,14 @@
           "type": "boolean",
           "description": "Whether this license corresponds to a built-in default key."
         },
+        "archived": {
+          "type": "boolean",
+          "description": "Whether this license is hidden in the admin archive (keys remain active and editable)."
+        },
+        "isMaster": {
+          "type": "boolean",
+          "description": "Whether this license grants unrestricted master access without limits or passwords."
+        },
         "createdBy": {
           "type": "string",
           "description": "Admin Firebase Auth UID who created this record.",
@@ -154,6 +162,10 @@
         "basementOverrides": {
           "type": "object",
           "description": "Native Firestore map of basement CalculationOverrides bound to a basement license."
+        },
+        "isMaster": {
+          "type": "boolean",
+          "description": "Admin-controlled flag granting unrestricted master access across all scopes and exports."
         },
         "adminRevision": {
           "type": "number",

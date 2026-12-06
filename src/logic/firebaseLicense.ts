@@ -65,6 +65,7 @@ interface CloudLicenseStateDoc {
   rawCipherPreview?: string;
   cipherSnapshot?: DecodedCipher | null;
   basementOverrides?: Partial<CalculationOverrides> | null;
+  isMaster?: boolean;
   adminRevision: number;
   createdBy: string;
   createdAt?: Timestamp | null;
@@ -80,6 +81,8 @@ interface CloudAdminLicenseMetaDoc {
   active: boolean;
   notes?: string;
   isBuiltIn?: boolean;
+  archived?: boolean;
+  isMaster?: boolean;
   createdBy: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -98,6 +101,7 @@ export interface RemoteLicenseUpdatePayload {
   keyHash: string;
   active: boolean;
   locked: boolean;
+  isMaster?: boolean;
   adminRevision: number;
   rawCipherPreview?: string;
   cipherSnapshot?: DecodedCipher | null;
@@ -128,19 +132,20 @@ export async function activateLicenseWithCloud(
       const snap = await getDoc(doc(db, LICENSES_COL, keyHash));
       if (snap.exists()) {
         const data = snap.data() as CloudLicenseStateDoc;
-
-        if (data.scope !== scope) {
-          return {
-            success: false,
-            message: `Этот ключ предназначен для области «${SCOPES_INFO[data.scope].title}», а не «${SCOPES_INFO[scope].title}».`,
-          };
-        }
+        const isKeyMaster = Boolean(data.isMaster);
 
         if (data.active === false) {
           return {
             success: false,
             disabled: true,
             message: 'Эта лицензия отключена администратором. Обратитесь к администратору.',
+          };
+        }
+
+        if (data.scope !== scope && !isKeyMaster) {
+          return {
+            success: false,
+            message: `Этот ключ предназначен для области «${SCOPES_INFO[data.scope].title}», а не «${SCOPES_INFO[scope].title}».`,
           };
         }
 
@@ -157,6 +162,29 @@ export async function activateLicenseWithCloud(
           }
         }
 
+        if (isKeyMaster) {
+          const targetScope: LicenseScope = data.scope;
+          clearCalculationLock('cipher');
+          clearCalculationLock('basement');
+          saveActiveLicenseSession(targetScope, keyHash, {
+            isCloud: true,
+            adminRevision: data.adminRevision ?? 0,
+            isMaster: true,
+          });
+          return {
+            success: true,
+            keyHash,
+            activatedScope: targetScope,
+            isCloud: true,
+            restored: false,
+            locked: false,
+            isMaster: true,
+            adminRevision: data.adminRevision ?? 0,
+            message:
+              'Мастер-лицензия активирована! Открыт полный доступ к шифру, подвалу, слоям, Word и Excel без ограничений и фиксации.',
+          };
+        }
+
         const localVault = getSavedKeySnapshot<unknown>(keyHash);
         const cloudSnap =
           scope === 'cipher' ? data.cipherSnapshot ?? null : data.basementOverrides ?? null;
@@ -166,14 +194,17 @@ export async function activateLicenseWithCloud(
           saveActiveLicenseSession(scope, keyHash, {
             isCloud: true,
             adminRevision: data.adminRevision ?? 0,
+            isMaster: false,
           });
           lockCalculation(scope, cloudSnap, data.rawCipherPreview);
           return {
             success: true,
             keyHash,
+            activatedScope: scope,
             isCloud: true,
             restored: true,
             locked: true,
+            isMaster: false,
             adminRevision: data.adminRevision ?? 0,
             cipherSnapshot: scope === 'cipher' ? (cloudSnap as DecodedCipher) : undefined,
             basementOverrides:
@@ -194,15 +225,18 @@ export async function activateLicenseWithCloud(
           saveActiveLicenseSession(scope, keyHash, {
             isCloud: true,
             adminRevision: data.adminRevision ?? 0,
+            isMaster: false,
           });
           lockCalculation(scope, localVault.snapshot, localVault.rawCipherPreview);
           void syncLockToCloud(scope, localVault.snapshot, localVault.rawCipherPreview || '', true);
           return {
             success: true,
             keyHash,
+            activatedScope: scope,
             isCloud: true,
             restored: true,
             locked: true,
+            isMaster: false,
             adminRevision: data.adminRevision ?? 0,
             cipherSnapshot:
               scope === 'cipher' ? (localVault.snapshot as DecodedCipher) : undefined,
@@ -222,14 +256,17 @@ export async function activateLicenseWithCloud(
         saveActiveLicenseSession(scope, keyHash, {
           isCloud: true,
           adminRevision: data.adminRevision ?? 0,
+          isMaster: false,
         });
 
         return {
           success: true,
           keyHash,
+          activatedScope: scope,
           isCloud: true,
           restored: Boolean(cloudSnap),
           locked: false,
+          isMaster: false,
           adminRevision: data.adminRevision ?? 0,
           cipherSnapshot: scope === 'cipher' ? (cloudSnap as DecodedCipher | null) : undefined,
           basementOverrides:
@@ -241,7 +278,7 @@ export async function activateLicenseWithCloud(
       const { isOffline } = isPermissionOrOfflineError(err);
       if (isOffline) {
         // Оффлайн: разрешаем встроенные или уже известные локальные ключи
-        if (VALID_HASHES[scope].has(keyHash)) {
+        if (VALID_HASHES[scope].has(keyHash) || BUILT_IN_KEYS.some((b) => b.hash === keyHash)) {
           return activateLicenseLocal(scope, trimmed);
         }
         return {
@@ -271,7 +308,7 @@ export async function syncLockToCloud<T>(
 ): Promise<void> {
   if (!db) return;
   const session = getActiveLicenseSession(scope);
-  if (!session || !/^[a-f0-9]{64}$/.test(session.keyHash)) return;
+  if (!session || session.isMaster || !/^[a-f0-9]{64}$/.test(session.keyHash)) return;
 
   const keyHash = session.keyHash;
   const cleanSnapshot = stripUndefinedDeep(snapshot);
@@ -284,7 +321,7 @@ export async function syncLockToCloud<T>(
       const existingSnap = await getDoc(ref);
       if (!existingSnap.exists()) return;
       const existingData = existingSnap.data() as CloudLicenseStateDoc;
-      if (!existingData.active) return;
+      if (!existingData.active || existingData.isMaster) return;
 
       if (!existingData.locked) {
         const basePayload: Record<string, unknown> = {
@@ -353,6 +390,7 @@ export function subscribeToActiveLicenseCloud(
 
   let lastAdminRevision: number | null = getActiveLicenseSession(scope)?.adminRevision ?? null;
   let lastLockedState: boolean | null = null;
+  let lastMasterState: boolean | null = Boolean(getActiveLicenseSession(scope)?.isMaster);
   let isFirstSnapshot = true;
 
   const ref = doc(db, LICENSES_COL, keyHash);
@@ -372,33 +410,41 @@ export function subscribeToActiveLicenseCloud(
       }
 
       const incomingRev = typeof data.adminRevision === 'number' ? data.adminRevision : 0;
+      const incomingMaster = Boolean(data.isMaster);
       const revChanged = lastAdminRevision !== null && incomingRev > lastAdminRevision;
       const lockChanged = lastLockedState !== null && data.locked !== lastLockedState;
+      const masterChanged = lastMasterState !== null && incomingMaster !== lastMasterState;
 
-      // При первом снимке после загрузки страницы — тоже применяем облачный снимок, если adminRevision новее или локально не было
+      // При первом снимке после загрузки страницы — тоже применяем облачный снимок, если adminRevision/isMaster изменились
       const shouldApply =
         revChanged ||
         lockChanged ||
+        masterChanged ||
         (isFirstSnapshot &&
+          !incomingMaster &&
           ((lastAdminRevision !== null && incomingRev > lastAdminRevision) ||
             (data.locked && (data.cipherSnapshot || data.basementOverrides))));
 
       isFirstSnapshot = false;
       lastAdminRevision = incomingRev;
       lastLockedState = data.locked;
+      lastMasterState = incomingMaster;
 
       if (shouldApply) {
-        // Обновляем adminRevision в локальной сессии без лишних событий
         const currentSession = getActiveLicenseSession(scope);
         if (currentSession && currentSession.keyHash === keyHash) {
           saveActiveLicenseSession(scope, keyHash, {
             isCloud: true,
             adminRevision: incomingRev,
+            isMaster: incomingMaster,
           });
         }
         const snapPayload =
           scope === 'cipher' ? data.cipherSnapshot ?? null : data.basementOverrides ?? null;
-        if (data.locked && snapPayload) {
+        if (incomingMaster) {
+          clearCalculationLock('cipher');
+          clearCalculationLock('basement');
+        } else if (data.locked && snapPayload) {
           saveKeySnapshot(keyHash, scope, snapPayload, {
             locked: true,
             lockedAt: tsToIso(data.lockedAt),
@@ -414,13 +460,14 @@ export function subscribeToActiveLicenseCloud(
             scope,
             keyHash,
             active: data.active,
-            locked: data.locked,
+            locked: incomingMaster ? false : data.locked,
+            isMaster: incomingMaster,
             adminRevision: incomingRev,
             rawCipherPreview: data.rawCipherPreview,
             cipherSnapshot: data.cipherSnapshot ?? null,
             basementOverrides: data.basementOverrides ?? null,
           },
-          revChanged || lockChanged
+          revChanged || lockChanged || masterChanged
         );
       }
     },
@@ -476,6 +523,8 @@ function mergeAdminAndStateDocs(
       basementOverrides: state?.basementOverrides ?? null,
       notes: meta?.notes ?? '',
       isBuiltIn: meta?.isBuiltIn ?? Boolean(builtIn),
+      archived: Boolean(meta?.archived),
+      isMaster: Boolean(state?.isMaster ?? meta?.isMaster),
       adminRevision: state?.adminRevision ?? 0,
       createdAt: tsToIso(meta?.createdAt ?? state?.createdAt),
       updatedAt: tsToIso(state?.updatedAt ?? meta?.updatedAt),
@@ -697,6 +746,109 @@ export async function setLicensesActiveCloud(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `${LICENSES_COL}/${keyHashes[0]}`);
   }
+  dispatchLicenseChangeEvent();
+}
+
+/**
+ * Перемещение лицензий в архив или возврат из архива (НЕ отключает ключи, меняет только admin_licenses).
+ */
+export async function setLicensesArchivedCloud(
+  keyHashes: string[],
+  archived: boolean
+): Promise<void> {
+  requireCloudAdminUid();
+  if (!db || keyHashes.length === 0) return;
+
+  const batch = writeBatch(db);
+  const now = serverTimestamp();
+  for (const keyHash of keyHashes) {
+    batch.update(doc(db, ADMIN_LICENSES_COL, keyHash), {
+      archived,
+      updatedAt: now,
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${ADMIN_LICENSES_COL}/${keyHashes[0]}`);
+  }
+}
+
+/**
+ * Назначение или снятие мастер-лицензии в Firestore (синхронизируется на всех устройствах).
+ */
+export async function setMasterPairCloud(
+  allRecords: ManagedLicenseRecord[],
+  targetPairId: string | null
+): Promise<void> {
+  requireCloudAdminUid();
+  if (!db) return;
+
+  const toClear = allRecords.filter((r) => r.isMaster && r.pairId !== targetPairId);
+  const toSet = targetPairId
+    ? allRecords.filter((r) => r.pairId === targetPairId && !r.isMaster)
+    : [];
+
+  if (toClear.length === 0 && toSet.length === 0) return;
+
+  const batch = writeBatch(db);
+  const now = serverTimestamp();
+
+  for (const r of toClear) {
+    batch.update(doc(db, ADMIN_LICENSES_COL, r.keyHash), {
+      isMaster: false,
+      updatedAt: now,
+    });
+    batch.update(doc(db, LICENSES_COL, r.keyHash), {
+      isMaster: false,
+      adminRevision: increment(1),
+      updatedAt: now,
+    });
+  }
+
+  for (const r of toSet) {
+    batch.update(doc(db, ADMIN_LICENSES_COL, r.keyHash), {
+      isMaster: true,
+      updatedAt: now,
+    });
+    batch.update(doc(db, LICENSES_COL, r.keyHash), {
+      isMaster: true,
+      adminRevision: increment(1),
+      updatedAt: now,
+    });
+  }
+
+  const firstHash = (toSet[0] ?? toClear[0]).keyHash;
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${LICENSES_COL}/${firstHash}`);
+  }
+
+  // Немедленно обновляем активную облачную сессию в текущем браузере, если она затронута
+  const clearedSet = new Set(toClear.map((r) => r.keyHash));
+  const setSet = new Set(toSet.map((r) => r.keyHash));
+  for (const scope of ['cipher', 'basement'] as const) {
+    const ses = getActiveLicenseSession(scope);
+    if (!ses) continue;
+    if (setSet.has(ses.keyHash)) {
+      clearCalculationLock('cipher');
+      clearCalculationLock('basement');
+      saveActiveLicenseSession(scope, ses.keyHash, {
+        isCloud: true,
+        adminRevision: (ses.adminRevision ?? 0) + 1,
+        isMaster: true,
+      });
+    } else if (clearedSet.has(ses.keyHash)) {
+      saveActiveLicenseSession(scope, ses.keyHash, {
+        isCloud: true,
+        adminRevision: (ses.adminRevision ?? 0) + 1,
+        isMaster: false,
+      });
+    }
+  }
+
   dispatchLicenseChangeEvent();
 }
 

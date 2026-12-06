@@ -20,14 +20,17 @@ import {
   HelpCircle,
   Eye,
   EyeOff,
+  Crown,
 } from 'lucide-react';
 import {
   ActivationResult,
   LicenseScope,
   LicenseStatus,
   SCOPES_INFO,
+  clearAllLicenses,
   clearLicense,
   getLicenseStatus,
+  isMasterLicenseActive,
   subscribeLicenseChanges,
 } from '../logic/license';
 import { activateLicenseWithCloud } from '../logic/firebaseLicense';
@@ -46,7 +49,8 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
   onSuccess,
 }) => {
   const [activeScope, setActiveScope] = useState<LicenseScope>(initialScope);
-  const [licenseStatus, setLicenseStatus] = useState<LicenseStatus>(getLicenseStatus());
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatus>(() => getLicenseStatus());
+  const [isMaster, setIsMaster] = useState<boolean>(() => isMasterLicenseActive());
   const [keyInput, setKeyInput] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -57,8 +61,10 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
   // Синхронизация статусов лицензий
   useEffect(() => {
     setLicenseStatus(getLicenseStatus());
+    setIsMaster(isMasterLicenseActive());
     const unsubscribe = subscribeLicenseChanges(() => {
       setLicenseStatus(getLicenseStatus());
+      setIsMaster(isMasterLicenseActive());
     });
     return unsubscribe;
   }, []);
@@ -133,6 +139,14 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
   };
 
   const handleResetCurrent = () => {
+    if (isMaster) {
+      clearAllLicenses();
+      setLicenseStatus(getLicenseStatus());
+      setIsMaster(isMasterLicenseActive());
+      setSuccessMessage('Вы вышли из мастер-лицензии. Ограничения обычного режима восстановлены.');
+      setErrorMessage(null);
+      return;
+    }
     clearLicense(activeScope);
     setLicenseStatus(getLicenseStatus());
     setSuccessMessage(
@@ -231,28 +245,36 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
           {/* Плашка текущего статуса */}
           <div
             className={`flex items-start gap-3 p-3.5 rounded-xl border text-xs ${
-              isCurrentActive
+              isMaster
+                ? 'bg-amber-950/50 border-amber-400/50 text-amber-100'
+                : isCurrentActive
                 ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
                 : activeScope === 'basement'
                 ? 'bg-rose-950/40 border-rose-500/30 text-rose-200'
                 : 'bg-amber-950/40 border-amber-500/30 text-amber-200'
             }`}
           >
-            {isCurrentActive ? (
+            {isMaster ? (
+              <Crown className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+            ) : isCurrentActive ? (
               <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
             ) : (
               <Lock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
             )}
             <div className="space-y-1">
               <div className="font-bold text-sm">
-                {isCurrentActive
+                {isMaster
+                  ? 'Мастер-лицензия активна (без ограничений)'
+                  : isCurrentActive
                   ? `Лицензия активна: ${currentScopeInfo.title}`
                   : activeScope === 'basement'
                   ? `Раздел подвала заблокирован`
                   : `Режим примера (демо)`}
               </div>
               <p className="text-[11px] opacity-90 leading-relaxed">
-                {isCurrentActive
+                {isMaster
+                  ? 'Открыты оба раздела (Шифр и Подвал), послойный состав конструкций, экспорт Word и Excel без паролей и без фиксации после расчёта.'
+                  : isCurrentActive
                   ? 'Лицензия активна. При повторном вводе ключа ранее зафиксированный шифр/расчёт восстанавливается автоматически.'
                   : currentScopeInfo.description}
               </p>
@@ -262,27 +284,45 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
           {/* Статус доступа к отчёту Word (.docx) */}
           <div
             className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border text-[11px] ${
-              licenseStatus.cipher && licenseStatus.basement
+              isMaster
+                ? 'bg-amber-950/40 border-amber-500/40 text-amber-100'
+                : licenseStatus.cipher && licenseStatus.basement
                 ? 'bg-indigo-950/50 border-indigo-500/40 text-indigo-200'
                 : 'bg-slate-950/70 border-slate-800 text-slate-400'
             }`}
           >
             <span className="flex items-center gap-2">
-              {licenseStatus.cipher && licenseStatus.basement ? (
-                <Unlock className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              {isMaster || (licenseStatus.cipher && licenseStatus.basement) ? (
+                <Unlock className={`w-3.5 h-3.5 shrink-0 ${isMaster ? 'text-amber-300' : 'text-indigo-400'}`} />
               ) : (
                 <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               )}
               <span>
-                Экспорт пояснительной записки <b>Word (.docx)</b>:
+                {isMaster ? (
+                  <>
+                    Экспорт <b>Word (.docx)</b>, <b>Excel (.xlsx)</b> и <b>слои</b>:
+                  </>
+                ) : (
+                  <>
+                    Экспорт пояснительной записки <b>Word (.docx)</b>:
+                  </>
+                )}
               </span>
             </span>
             <span
               className={`font-semibold shrink-0 ${
-                licenseStatus.cipher && licenseStatus.basement ? 'text-emerald-300' : 'text-amber-300'
+                isMaster
+                  ? 'text-amber-200'
+                  : licenseStatus.cipher && licenseStatus.basement
+                  ? 'text-emerald-300'
+                  : 'text-amber-300'
               }`}
             >
-              {licenseStatus.cipher && licenseStatus.basement ? 'ОТКРЫТ (оба ключа)' : 'Нужны оба ключа'}
+              {isMaster
+                ? 'ОТКРЫТО (мастер)'
+                : licenseStatus.cipher && licenseStatus.basement
+                ? 'ОТКРЫТ (оба ключа)'
+                : 'Нужны оба ключа'}
             </span>
           </div>
 
@@ -375,7 +415,7 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
                   title="Выйти из текущего ключа (при повторном вводе прежний шифр восстановится)"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Выйти из ключа</span>
+                  <span>{isMaster ? 'Выйти из мастер-ключа' : 'Выйти из ключа'}</span>
                 </button>
               ) : (
                 <div className="text-[11px] text-slate-500">

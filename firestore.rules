@@ -62,7 +62,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'keyHash', 'keyCode', 'ownerName', 'scope', 'pairId',
-          'active', 'notes', 'isBuiltIn', 'createdBy', 'createdAt', 'updatedAt'
+          'active', 'notes', 'isBuiltIn', 'archived', 'isMaster',
+          'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keyHash == keyHash
         && isValidKeyHash(data.keyHash)
@@ -73,6 +74,8 @@ service cloud.firestore {
         && data.active is bool
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
         && (!('isBuiltIn' in data) || data.isBuiltIn is bool)
+        && (!('archived' in data) || data.archived is bool)
+        && (!('isMaster' in data) || data.isMaster is bool)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -86,7 +89,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'keyHash', 'scope', 'pairId', 'active', 'activated',
           'activatedAt', 'locked', 'lockedAt', 'rawCipherPreview',
-          'cipherSnapshot', 'basementOverrides', 'adminRevision',
+          'cipherSnapshot', 'basementOverrides', 'isMaster', 'adminRevision',
           'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keyHash == keyHash
@@ -101,6 +104,7 @@ service cloud.firestore {
         && (!('rawCipherPreview' in data) || (data.rawCipherPreview is string && data.rawCipherPreview.size() <= 200))
         && (!('cipherSnapshot' in data) || data.cipherSnapshot == null || data.cipherSnapshot is map)
         && (!('basementOverrides' in data) || data.basementOverrides == null || data.basementOverrides is map)
+        && (!('isMaster' in data) || data.isMaster is bool)
         && data.adminRevision is number && data.adminRevision >= 0
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
@@ -267,7 +271,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'active', 'notes', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'active', 'notes', 'archived', 'isMaster', 'updatedAt'])
         && isAdmin();
       allow delete: if isVerifiedUser() && isValidKeyHash(keyHash) && isAdmin();
     }
@@ -291,7 +295,7 @@ service cloud.firestore {
           (isVerifiedUser() && isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'active', 'activated', 'activatedAt', 'locked', 'lockedAt',
             'rawCipherPreview', 'cipherSnapshot', 'basementOverrides',
-            'adminRevision', 'updatedAt'
+            'isMaster', 'adminRevision', 'updatedAt'
           ]))
           || isActivateAction()
           || isLockCipherAction()

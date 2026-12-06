@@ -38,6 +38,9 @@ import {
   Pencil,
   ExternalLink,
   FolderInput,
+  Crown,
+  Archive,
+  ArchiveRestore,
 } from 'lucide-react';
 import {
   auth,
@@ -58,6 +61,8 @@ import {
   createLocalLicensePair,
   upsertLocalAdminLicense,
   deleteLocalAdminLicense,
+  setLocalMasterPair,
+  setLocalPairArchived,
   formatBasementPreview,
   subscribeLicenseChanges,
 } from '../logic/license';
@@ -66,6 +71,8 @@ import {
   createLicensePairCloud,
   seedBuiltInLicensesCloud,
   setLicensesActiveCloud,
+  setLicensesArchivedCloud,
+  setMasterPairCloud,
   updateLicenseOwnerCloud,
   updateLicenseParamsCloud,
   deleteLicensesCloud,
@@ -126,6 +133,8 @@ interface LicensePairGroup {
   ownerName: string;
   notes: string;
   isBuiltIn: boolean;
+  isMaster: boolean;
+  archived: boolean;
   createdAt: string | null;
   cipher?: ManagedLicenseRecord;
   basement?: ManagedLicenseRecord;
@@ -208,11 +217,13 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
 
   // Search / filter / UI state
   const [searchQuery, setSearchQuery] = useState('');
+  const [archiveView, setArchiveView] = useState<'main' | 'archive'>('main');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled' | 'locked'>('all');
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeletePairId, setConfirmDeletePairId] = useState<string | null>(null);
   const [busyHash, setBusyHash] = useState<string | null>(null);
+  const [isUpdatingMaster, setIsUpdatingMaster] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
 
   // Inline rename owner
@@ -500,6 +511,63 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     }
   };
 
+  const handleSetMasterPair = async (targetPairId: string | null, ownerLabel?: string) => {
+    setIsUpdatingMaster(true);
+    setBusyHash(targetPairId || 'master-clear');
+    setCloudError(null);
+    try {
+      if (isCloudAdmin) {
+        await setMasterPairCloud(records, targetPairId);
+      } else {
+        setLocalMasterPair(targetPairId);
+        setLocalLicenses(getAllLocalManagedLicenses());
+      }
+      if (targetPairId) {
+        const label =
+          ownerLabel ||
+          records.find((r) => r.pairId === targetPairId)?.ownerName ||
+          targetPairId;
+        notify(
+          `Мастер-лицензия назначена: «${label}» (полный доступ без ограничений и паролей).`
+        );
+      } else {
+        notify('Статус мастер-лицензии снят.');
+      }
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Ошибка назначения мастер-лицензии.');
+    } finally {
+      setIsUpdatingMaster(false);
+      setBusyHash(null);
+    }
+  };
+
+  const handleToggleArchivePair = async (group: LicensePairGroup, nextArchived: boolean) => {
+    const items = [group.cipher, group.basement].filter(Boolean) as ManagedLicenseRecord[];
+    if (items.length === 0) return;
+    setBusyHash(`arch-${group.pairId}`);
+    setCloudError(null);
+    try {
+      if (isCloudAdmin) {
+        await setLicensesArchivedCloud(
+          items.map((i) => i.keyHash),
+          nextArchived
+        );
+      } else {
+        setLocalPairArchived(items, nextArchived);
+        setLocalLicenses(getAllLocalManagedLicenses());
+      }
+      notify(
+        nextArchived
+          ? `Пара «${group.ownerName}» перенесена в архив (ключи продолжают работать и доступны для правки).`
+          : `Пара «${group.ownerName}» возвращена из архива в основной список.`
+      );
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Ошибка перемещения в архив.');
+    } finally {
+      setBusyHash(null);
+    }
+  };
+
   const handleSaveRename = async (group: LicensePairGroup) => {
     const clean = renameValue.trim();
     if (!clean) return;
@@ -626,8 +694,8 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     }
   };
 
-  // Группировка лицензий по pairId
-  const pairGroups = useMemo<LicensePairGroup[]>(() => {
+  // Группировка всех лицензий по pairId (включая архив — для селектора мастер-лицензии и счётчиков)
+  const allPairGroups = useMemo<LicensePairGroup[]>(() => {
     const map = new Map<string, LicensePairGroup>();
     for (const r of records) {
       const pid = r.pairId || r.keyHash;
@@ -638,50 +706,74 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           ownerName: r.ownerName || 'Без имени',
           notes: r.notes || '',
           isBuiltIn: Boolean(r.isBuiltIn),
+          isMaster: Boolean(r.isMaster),
+          archived: Boolean(r.archived),
           createdAt: r.createdAt ?? null,
         };
         map.set(pid, grp);
       }
       if (r.scope === 'cipher') grp.cipher = r;
       else grp.basement = r;
+      if (r.isMaster) grp.isMaster = true;
+      if (r.archived) grp.archived = true;
       if (r.ownerName && grp.ownerName === 'Без имени') grp.ownerName = r.ownerName;
       if (r.notes && !grp.notes) grp.notes = r.notes;
     }
 
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isMaster !== b.isMaster) return a.isMaster ? -1 : 1;
+      if (a.isBuiltIn !== b.isBuiltIn) return a.isBuiltIn ? 1 : -1;
+      const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
+      const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
+      return tb - ta;
+    });
+  }, [records]);
+
+  const masterGroup = useMemo(
+    () => allPairGroups.find((g) => g.isMaster) ?? null,
+    [allPairGroups]
+  );
+
+  const pairCounts = useMemo(() => {
+    let main = 0;
+    let archived = 0;
+    for (const g of allPairGroups) {
+      if (g.archived) archived++;
+      else main++;
+    }
+    return { main, archived };
+  }, [allPairGroups]);
+
+  // Отфильтрованный список пар (разделённый на Основные и Архив)
+  const pairGroups = useMemo<LicensePairGroup[]>(() => {
     const q = searchQuery.trim().toLowerCase();
-    return Array.from(map.values())
-      .filter((g) => {
-        const items = [g.cipher, g.basement].filter(Boolean) as ManagedLicenseRecord[];
-        if (statusFilter === 'active' && !items.some((i) => i.active)) return false;
-        if (statusFilter === 'disabled' && !items.some((i) => !i.active)) return false;
-        if (statusFilter === 'locked' && !items.some((i) => i.locked)) return false;
-        if (!q) return true;
-        return (
-          g.ownerName.toLowerCase().includes(q) ||
-          g.notes.toLowerCase().includes(q) ||
-          items.some(
-            (i) =>
-              i.keyCode.toLowerCase().includes(q) ||
-              (i.rawCipherPreview || '').toLowerCase().includes(q)
-          )
-        );
-      })
-      .sort((a, b) => {
-        // Пользовательские выше встроенных, далее по дате создания (новые сверху)
-        if (a.isBuiltIn !== b.isBuiltIn) return a.isBuiltIn ? 1 : -1;
-        const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
-        const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
-        return tb - ta;
-      });
-  }, [records, searchQuery, statusFilter]);
+    return allPairGroups.filter((g) => {
+      if (archiveView === 'main' && g.archived) return false;
+      if (archiveView === 'archive' && !g.archived) return false;
+      const items = [g.cipher, g.basement].filter(Boolean) as ManagedLicenseRecord[];
+      if (statusFilter === 'active' && !items.some((i) => i.active)) return false;
+      if (statusFilter === 'disabled' && !items.some((i) => !i.active)) return false;
+      if (statusFilter === 'locked' && !items.some((i) => i.locked)) return false;
+      if (!q) return true;
+      return (
+        g.ownerName.toLowerCase().includes(q) ||
+        g.notes.toLowerCase().includes(q) ||
+        items.some(
+          (i) =>
+            i.keyCode.toLowerCase().includes(q) ||
+            (i.rawCipherPreview || '').toLowerCase().includes(q)
+        )
+      );
+    });
+  }, [allPairGroups, archiveView, searchQuery, statusFilter]);
 
   const stats = useMemo(() => {
     const total = records.length;
     const active = records.filter((r) => r.active).length;
     const activated = records.filter((r) => r.activated).length;
     const locked = records.filter((r) => r.locked).length;
-    return { total, active, activated, locked };
-  }, [records]);
+    return { total, active, activated, locked, archivedPairs: pairCounts.archived };
+  }, [records, pairCounts.archived]);
 
   // Живой превью-расчёт внутри модального редактора параметров
   const editorPreviewCalc = useMemo(() => {
@@ -1038,12 +1130,12 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       <AdminCreatorContactCard isCloudAdmin={isCloudAdmin} onNotify={notify} />
 
       {/* Сводка */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         {[
           { label: 'Всего ключей', value: stats.total, accent: 'text-white' },
           { label: 'Активных', value: stats.active, accent: 'text-emerald-400' },
           { label: 'Активировано', value: stats.activated, accent: 'text-sky-400' },
-          { label: 'Шифр зафиксирован', value: stats.locked, accent: 'text-amber-400' },
+          { label: 'Зафиксировано', value: stats.locked, accent: 'text-amber-400' },
         ].map((item) => (
           <div
             key={item.label}
@@ -1055,6 +1147,158 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             </div>
           </div>
         ))}
+        <button
+          type="button"
+          onClick={() => setArchiveView((prev) => (prev === 'archive' ? 'main' : 'archive'))}
+          className={`text-left rounded-xl p-3.5 border transition cursor-pointer ${
+            archiveView === 'archive'
+              ? 'bg-slate-800 border-sky-500/60'
+              : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+          }`}
+          title="Переключиться между основным списком и архивом"
+        >
+          <div className="text-[11px] text-slate-400 flex items-center gap-1">
+            <Archive className="w-3 h-3 text-slate-400" />
+            <span>В архиве (пар)</span>
+          </div>
+          <div className="text-2xl font-bold font-mono mt-0.5 text-slate-200">
+            {stats.archivedPairs}
+          </div>
+        </button>
+      </div>
+
+      {/* Выбор мастер-лицензии (без каких-либо ограничений) */}
+      <div
+        data-testid="admin-master-license-card"
+        className={`rounded-2xl p-4 sm:p-5 border space-y-3 transition ${
+          masterGroup
+            ? 'bg-amber-950/25 border-amber-500/50'
+            : 'bg-slate-900 border-slate-800'
+        }`}
+      >
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                masterGroup
+                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-400'
+              }`}
+            >
+              <Crown className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-sm font-bold text-white">
+                  Мастер-лицензия (без ограничений)
+                </span>
+                {masterGroup ? (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                    АКТИВНА: {masterGroup.ownerName}
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                    Не выбрана
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Любой из ключей выбранной пары открывает Шифр, Подвал, тип здания, послойный состав, Word и Excel без паролей и без фиксации после расчёта.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <select
+              value={masterGroup?.pairId ?? ''}
+              disabled={isUpdatingMaster || allPairGroups.length === 0}
+              onChange={(e) => {
+                const val = e.target.value || null;
+                const grp = allPairGroups.find((g) => g.pairId === val);
+                void handleSetMasterPair(val, grp?.ownerName);
+              }}
+              data-testid="admin-master-select"
+              aria-label="Выбрать мастер-лицензию"
+              className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-2 focus:ring-amber-500 min-w-[220px] max-w-full cursor-pointer disabled:opacity-50"
+            >
+              <option value="">— Мастер-лицензия не выбрана —</option>
+              {allPairGroups.map((g) => {
+                const tags: string[] = [];
+                if (g.notes) tags.push(g.notes);
+                if (g.archived) tags.push('архив');
+                if (g.isBuiltIn) tags.push('встроенный');
+                const items = [g.cipher, g.basement].filter(Boolean) as ManagedLicenseRecord[];
+                if (items.length > 0 && items.every((i) => !i.active)) tags.push('откл.');
+                return (
+                  <option key={g.pairId} value={g.pairId}>
+                    {g.ownerName}
+                    {tags.length > 0 ? ` (${tags.join(', ')})` : ''}
+                  </option>
+                );
+              })}
+            </select>
+            {masterGroup && (
+              <button
+                type="button"
+                disabled={isUpdatingMaster}
+                onClick={() => void handleSetMasterPair(null)}
+                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 text-xs font-medium cursor-pointer disabled:opacity-50"
+              >
+                Снять
+              </button>
+            )}
+          </div>
+        </div>
+
+        {masterGroup && (
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-amber-500/20 text-xs">
+            {masterGroup.cipher && (
+              <button
+                type="button"
+                onClick={() => void copyText('master-c', masterGroup.cipher!.keyCode)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 hover:bg-slate-900 border border-amber-500/30 text-amber-100 font-mono text-[11px] cursor-pointer"
+                title="Скопировать ключ шифра (достаточно ввести один из двух)"
+              >
+                <span className="text-amber-400 font-sans font-semibold">Ключ 1:</span>
+                <span>{maskKey(masterGroup.cipher.keyCode)}</span>
+                {copiedId === 'master-c' ? (
+                  <Check className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3 h-3 text-amber-300" />
+                )}
+              </button>
+            )}
+            {masterGroup.basement && (
+              <button
+                type="button"
+                onClick={() => void copyText('master-b', masterGroup.basement!.keyCode)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 hover:bg-slate-900 border border-amber-500/30 text-amber-100 font-mono text-[11px] cursor-pointer"
+                title="Скопировать ключ подвала (достаточно ввести один из двух)"
+              >
+                <span className="text-amber-400 font-sans font-semibold">Ключ 2:</span>
+                <span>{maskKey(masterGroup.basement.keyCode)}</span>
+                {copiedId === 'master-b' ? (
+                  <Check className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3 h-3 text-amber-300" />
+                )}
+              </button>
+            )}
+            {masterGroup.archived && (
+              <span className="text-[11px] text-slate-300 bg-slate-900/90 border border-slate-700 px-2 py-1 rounded-lg">
+                Находится в архиве (продолжает работать)
+              </span>
+            )}
+            {[masterGroup.cipher, masterGroup.basement]
+              .filter(Boolean)
+              .every((r) => !(r as ManagedLicenseRecord).active) && (
+              <span className="text-[11px] text-rose-300 bg-rose-950/60 border border-rose-500/40 px-2 py-1 rounded-lg flex items-center gap-1">
+                <AlertTriangle className="w-3 h-3" />
+                <span>Оба ключа отключены — включите хотя бы один для работы мастер-доступа</span>
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Форма создания пары лицензий */}
@@ -1169,41 +1413,105 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         )}
       </form>
 
-      {/* Поиск и фильтры */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Поиск по имени, ключу, шифру или заметке..."
-            className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
-        </div>
-        <div className="flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs">
-          {(
-            [
-              { id: 'all', label: 'Все' },
-              { id: 'active', label: 'Активные' },
-              { id: 'disabled', label: 'Отключённые' },
-              { id: 'locked', label: 'С шифром' },
-            ] as const
-          ).map((f) => (
+      {/* Переключатель Основные / Архив + поиск и фильтры */}
+      <div className="space-y-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="inline-flex items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs self-start">
             <button
-              key={f.id}
               type="button"
-              onClick={() => setStatusFilter(f.id)}
-              className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
-                statusFilter === f.id
-                  ? 'bg-blue-600 text-white'
+              onClick={() => setArchiveView('main')}
+              data-testid="admin-view-main-btn"
+              className={`px-3 py-1.5 rounded-lg font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                archiveView === 'main'
+                  ? 'bg-blue-600 text-white shadow'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              {f.label}
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Основные</span>
+              <span
+                className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${
+                  archiveView === 'main' ? 'bg-blue-500/50 text-white' : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                {pairCounts.main}
+              </span>
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setArchiveView('archive')}
+              data-testid="admin-view-archive-btn"
+              className={`px-3 py-1.5 rounded-lg font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                archiveView === 'archive'
+                  ? 'bg-slate-700 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>Архив</span>
+              <span
+                className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${
+                  archiveView === 'archive'
+                    ? 'bg-slate-600 text-white'
+                    : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                {pairCounts.archived}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1 lg:max-w-3xl">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  archiveView === 'archive'
+                    ? 'Поиск в архиве по имени, ключу, шифру...'
+                    : 'Поиск по имени, ключу, шифру или заметке...'
+                }
+                className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs shrink-0">
+              {(
+                [
+                  { id: 'all', label: 'Все' },
+                  { id: 'active', label: 'Активные' },
+                  { id: 'disabled', label: 'Отключённые' },
+                  { id: 'locked', label: 'С шифром' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setStatusFilter(f.id)}
+                  className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                    statusFilter === f.id
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
+
+        {archiveView === 'archive' && (
+          <div className="flex items-center justify-between gap-2 bg-slate-900/90 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-300">
+            <div className="flex items-center gap-2">
+              <Archive className="w-4 h-4 text-sky-400 shrink-0" />
+              <span>
+                Архив скрывает лицензии из основного списка, чтобы они не мешались. <b>Ключи не отключаются</b> — вы можете продолжать их редактировать, загружать расчёт себе и возвращать обратно.
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Список пар лицензий */}
@@ -1214,8 +1522,14 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         </div>
       ) : pairGroups.length === 0 ? (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400 space-y-2">
-          <p>Лицензий пока нет или ничего не найдено по фильтру.</p>
-          {isCloudAdmin && records.length === 0 && (
+          <p>
+            {archiveView === 'archive'
+              ? pairCounts.archived === 0
+                ? 'Архив пуст. Нажмите «В архив» на любой паре лицензий, чтобы скрыть её из основного списка без отключения.'
+                : 'В архиве ничего не найдено по текущему фильтру.'
+              : 'Лицензий пока нет или ничего не найдено по фильтру.'}
+          </p>
+          {archiveView === 'main' && isCloudAdmin && records.length === 0 && (
             <p className="text-slate-500">
               Создайте первую пару лицензий выше или нажмите «Импорт 10 встроенных ключей».
             </p>
@@ -1322,7 +1636,12 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
 
                   {/* Статус фиксации шифра / подвала */}
                   <div className="text-[11px] bg-slate-900/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5 space-y-0.5">
-                    {rec.locked ? (
+                    {rec.isMaster ? (
+                      <div className="text-amber-300 font-semibold flex items-center gap-1">
+                        <Crown className="w-3 h-3 shrink-0" />
+                        <span>Мастер-ключ: фиксация и пароли отключены</span>
+                      </div>
+                    ) : rec.locked ? (
                       <>
                         <div className="text-amber-300 font-semibold flex items-center gap-1">
                           <Lock className="w-3 h-3 shrink-0" />
@@ -1417,7 +1736,13 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             return (
               <div
                 key={group.pairId}
-                className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3"
+                className={`rounded-2xl p-4 space-y-3 border transition ${
+                  group.isMaster
+                    ? 'bg-amber-950/15 border-amber-500/60 ring-1 ring-amber-500/20'
+                    : group.archived
+                    ? 'bg-slate-900/80 border-slate-700/80'
+                    : 'bg-slate-900 border-slate-800'
+                }`}
               >
                 {/* Заголовок пары */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
@@ -1460,6 +1785,18 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                       </span>
                       {group.notes && (
                         <span className="text-xs text-slate-400 truncate">({group.notes})</span>
+                      )}
+                      {group.isMaster && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/50">
+                          <Crown className="w-3 h-3 text-amber-300" />
+                          <span>МАСТЕР</span>
+                        </span>
+                      )}
+                      {group.archived && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 border border-slate-600">
+                          <Archive className="w-2.5 h-2.5" />
+                          <span>в архиве · работает</span>
+                        </span>
                       )}
                       {group.isBuiltIn && (
                         <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
@@ -1529,6 +1866,58 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                         <span>Оба ключа</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      disabled={isUpdatingMaster || busyHash === group.pairId}
+                      data-testid={`admin-master-pair-${group.pairId}`}
+                      onClick={() =>
+                        void handleSetMasterPair(
+                          group.isMaster ? null : group.pairId,
+                          group.ownerName
+                        )
+                      }
+                      title={
+                        group.isMaster
+                          ? 'Снять статус мастер-лицензии'
+                          : 'Назначить мастер-лицензией (без ограничений, фиксации и паролей)'
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1 cursor-pointer transition disabled:opacity-50 ${
+                        group.isMaster
+                          ? 'bg-amber-500/25 hover:bg-amber-500/35 text-amber-200 border-amber-400/60'
+                          : 'bg-slate-800 hover:bg-amber-950/50 text-slate-300 hover:text-amber-200 border-slate-700 hover:border-amber-500/40'
+                      }`}
+                    >
+                      <Crown className="w-3 h-3" />
+                      <span>{group.isMaster ? 'Снять мастер' : 'Мастер'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyHash === `arch-${group.pairId}`}
+                      data-testid={`admin-archive-pair-${group.pairId}`}
+                      onClick={() => void handleToggleArchivePair(group, !group.archived)}
+                      title={
+                        group.archived
+                          ? 'Вернуть пару из архива в основной список'
+                          : 'Убрать в архив (ключи НЕ отключаются и остаются доступными для правок)'
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border flex items-center gap-1 cursor-pointer transition disabled:opacity-50 ${
+                        group.archived
+                          ? 'bg-sky-950/50 hover:bg-sky-900/60 text-sky-200 border-sky-500/40'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      {group.archived ? (
+                        <>
+                          <ArchiveRestore className="w-3 h-3" />
+                          <span>Из архива</span>
+                        </>
+                      ) : (
+                        <>
+                          <Archive className="w-3 h-3" />
+                          <span>В архив</span>
+                        </>
+                      )}
+                    </button>
                     <button
                       type="button"
                       onClick={() => void handleToggleActive(pairItems, !allActive)}

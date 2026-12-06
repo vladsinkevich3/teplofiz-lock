@@ -50,6 +50,7 @@ import {
   ManagedLicenseRecord,
   getLicenseStatus,
   getActiveKeyHash,
+  isMasterLicenseActive,
   isWordExportLicensed,
   subscribeLicenseChanges,
   isCalculationLocked,
@@ -148,6 +149,9 @@ function cloneDecodedCipher(source: DecodedCipher): DecodedCipher {
 }
 
 function loadInitialCipher(): DecodedCipher {
+  if (isMasterLicenseActive()) {
+    return PDF_REFERENCE_CIPHER;
+  }
   const status = getLicenseStatus();
   let initial: DecodedCipher = PDF_REFERENCE_CIPHER;
   if (status.cipher && isCalculationLocked('cipher')) {
@@ -170,6 +174,7 @@ function loadInitialCipher(): DecodedCipher {
 
 export default function App() {
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus>(() => getLicenseStatus());
+  const [isMasterMode, setIsMasterMode] = useState<boolean>(() => isMasterLicenseActive());
   const [cipherKeyHash, setCipherKeyHash] = useState<string | null>(() =>
     getActiveKeyHash('cipher')
   );
@@ -182,10 +187,10 @@ export default function App() {
     Partial<CalculationOverrides>
   >(() => extractBasementOverrides(loadInitialCipher().overrides));
   const [isCipherLocked, setIsCipherLocked] = useState<boolean>(
-    () => getLicenseStatus().cipher && isCalculationLocked('cipher')
+    () => !isMasterLicenseActive() && getLicenseStatus().cipher && isCalculationLocked('cipher')
   );
   const [isBasementLocked, setIsBasementLocked] = useState<boolean>(
-    () => getLicenseStatus().basement && isCalculationLocked('basement')
+    () => !isMasterLicenseActive() && getLicenseStatus().basement && isCalculationLocked('basement')
   );
   const [activeTab, setActiveTab] = useState<string>(() => {
     if (typeof window !== 'undefined' && window.location.hash.toLowerCase() === '#admin') {
@@ -279,12 +284,15 @@ export default function App() {
   // Синхронизация статусов лицензий и сброс к демо-примеру при выходе из ключа
   useEffect(() => {
     const unsubscribe = subscribeLicenseChanges(() => {
+      const nextMaster = isMasterLicenseActive();
       const nextStatus = getLicenseStatus();
       const nextCipherHash = getActiveKeyHash('cipher');
       const nextBasementHash = getActiveKeyHash('basement');
-      const nextCipherLocked = nextStatus.cipher && isCalculationLocked('cipher');
-      const nextBasementLocked = nextStatus.basement && isCalculationLocked('basement');
+      const nextCipherLocked = !nextMaster && nextStatus.cipher && isCalculationLocked('cipher');
+      const nextBasementLocked =
+        !nextMaster && nextStatus.basement && isCalculationLocked('basement');
 
+      setIsMasterMode(nextMaster);
       setCipherKeyHash(nextCipherHash);
       setBasementKeyHash(nextBasementHash);
 
@@ -329,7 +337,18 @@ export default function App() {
         showToast('Ваша лицензия на расчёт по шифру отключена администратором.');
       },
       onRemoteUpdate: (payload, isAdminPush) => {
+        setIsMasterMode(isMasterLicenseActive());
         if (isAdminEditModeRef.current) return;
+        if (payload.isMaster) {
+          clearCalculationLock('cipher');
+          clearCalculationLock('basement');
+          setIsCipherLocked(false);
+          setIsBasementLocked(false);
+          if (isAdminPush) {
+            showToast('Администратор включил мастер-доступ: все ограничения и пароли сняты!');
+          }
+          return;
+        }
         isApplyingRemoteRef.current = true;
         try {
           if (payload.cipherSnapshot && payload.cipherSnapshot.cityCode && payload.cipherSnapshot.wallCode) {
@@ -376,7 +395,18 @@ export default function App() {
         showToast('Ваша лицензия на расчёт подвала отключена администратором.');
       },
       onRemoteUpdate: (payload, isAdminPush) => {
+        setIsMasterMode(isMasterLicenseActive());
         if (isAdminEditModeRef.current) return;
+        if (payload.isMaster) {
+          clearCalculationLock('cipher');
+          clearCalculationLock('basement');
+          setIsCipherLocked(false);
+          setIsBasementLocked(false);
+          if (isAdminPush) {
+            showToast('Администратор включил мастер-доступ: все ограничения и пароли сняты!');
+          }
+          return;
+        }
         isApplyingRemoteRef.current = true;
         try {
           if (payload.basementOverrides) {
@@ -417,8 +447,14 @@ export default function App() {
   const handleLocalActiveLicenseUpdated = useCallback(
     (record: ManagedLicenseRecord) => {
       const activeHash = getActiveKeyHash(record.scope);
+      setIsMasterMode(isMasterLicenseActive());
       if (!activeHash || activeHash !== record.keyHash) return;
       if (!record.active) return;
+      if (record.isMaster) {
+        setIsCipherLocked(false);
+        setIsBasementLocked(false);
+        return;
+      }
 
       if (record.scope === 'cipher') {
         if (record.cipherSnapshot && record.cipherSnapshot.cityCode && record.cipherSnapshot.wallCode) {
@@ -452,11 +488,13 @@ export default function App() {
   );
 
   const isAdminEditMode = adminEditSession !== null;
-  const effectiveCipherLicensed = isAdminEditMode || licenseStatus.cipher;
-  const effectiveBasementLicensed = isAdminEditMode || licenseStatus.basement;
-  const effectiveCipherLocked = isAdminEditMode ? false : isCipherLocked;
-  const effectiveBasementLocked = isAdminEditMode ? false : isBasementLocked;
-  const isWordLicensed = isAdminEditMode || isWordExportLicensed(licenseStatus);
+  const isUnrestricted = isAdminEditMode || isMasterMode;
+  const effectiveCipherLicensed = isUnrestricted || licenseStatus.cipher;
+  const effectiveBasementLicensed = isUnrestricted || licenseStatus.basement;
+  const effectiveCipherLocked = isUnrestricted ? false : isCipherLocked;
+  const effectiveBasementLocked = isUnrestricted ? false : isBasementLocked;
+  const isWordLicensed = isUnrestricted || isWordExportLicensed(licenseStatus);
+  const isExcelLicensed = isUnrestricted;
 
   // Загрузка расчёта пользователя из админки в основной калькулятор
   const handleStartAdminWorkspaceEdit = useCallback(
@@ -679,7 +717,7 @@ export default function App() {
       return;
     }
     setCipher(newCipher);
-    if (isAdminEditMode) {
+    if (isUnrestricted) {
       setDraftCipher(newCipher);
       setBasementDraftOverrides(extractBasementOverrides(newCipher.overrides));
       return;
@@ -703,7 +741,7 @@ export default function App() {
   // Редактирование параметров воздухопроницаемости окон (тип местности, hцок, Hэт, чердак, d, cп, Δc)
   // остаётся доступным всегда — до и после нажатия «Рассчитать».
   const handleWindowCipherChange = (newCipher: DecodedCipher) => {
-    if (isAdminEditMode) {
+    if (isUnrestricted) {
       handleCipherChange(newCipher);
       return;
     }
@@ -747,6 +785,21 @@ export default function App() {
       showToast('Черновик шифра применён. Для отправки пользователю нажмите «Сохранить пользователю».');
       return;
     }
+    if (isMasterMode) {
+      const committedBasement = extractBasementOverrides(cipher.overrides);
+      const committed: DecodedCipher = {
+        ...draftCipher,
+        overrides: mergeBasementOverrides(draftCipher.overrides, committedBasement),
+      };
+      setCipher(committed);
+      setDraftCipher(committed);
+      setIsCipherLocked(false);
+      confetti({ particleCount: 40, spread: 55, origin: { y: 0.25 } });
+      showToast(
+        `Расчёт выполнен (${committed.cityCode}, ${committed.wallCode}). Мастер-лицензия: без фиксации.`
+      );
+      return;
+    }
     if (!licenseStatus.cipher) {
       requireCipherLicense('Для расчёта по собственному шифру активируйте ключ расчёта по шифру.');
       return;
@@ -783,7 +836,7 @@ export default function App() {
     setDraftCipher((prev) => ({ ...prev, ...patch }));
     setCipher((prev) => {
       const updated = { ...prev, ...patch };
-      if (!isAdminEditMode && isCipherLocked && !isApplyingRemoteRef.current) {
+      if (!isUnrestricted && isCipherLocked && !isApplyingRemoteRef.current) {
         lockCalculation('cipher', updated, updated.rawCipher);
         void syncLockToCloud('cipher', updated, updated.rawCipher, false);
       }
@@ -804,7 +857,7 @@ export default function App() {
     setCipher(safeCipher);
     const bOv = extractBasementOverrides(safeCipher.overrides);
     setBasementDraftOverrides(bOv);
-    if (isAdminEditMode) {
+    if (isUnrestricted) {
       setDraftCipher(safeCipher);
       return;
     }
@@ -825,6 +878,19 @@ export default function App() {
       setCipher(nextCipher);
       setDraftCipher(nextCipher);
       showToast('Параметры подвала применены. Для отправки пользователю нажмите «Сохранить пользователю».');
+      return;
+    }
+    if (isMasterMode) {
+      const nextCipher: DecodedCipher = {
+        ...cipher,
+        overrides: mergeBasementOverrides(cipher.overrides, basementDraftOverrides),
+      };
+      setCipher(nextCipher);
+      setDraftCipher(nextCipher);
+      setIsBasementLocked(false);
+      pendingProjectBasementRef.current = null;
+      confetti({ particleCount: 40, spread: 55, origin: { y: 0.25 } });
+      showToast('Расчёт подвала выполнен! Мастер-лицензия: без фиксации, можно менять повторно.');
       return;
     }
     if (!licenseStatus.basement) {
@@ -863,10 +929,35 @@ export default function App() {
 
   // При активации ключа восстанавливаем ранее зафиксированный шифр / параметры подвала
   const handleLicenseActivated = (scope: LicenseScope, result: ActivationResult) => {
+    const nextMaster = isMasterLicenseActive() || Boolean(result.isMaster);
     const nextStatus = getLicenseStatus();
+    setIsMasterMode(nextMaster);
     setLicenseStatus(nextStatus);
     setCipherKeyHash(getActiveKeyHash('cipher'));
     setBasementKeyHash(getActiveKeyHash('basement'));
+
+    if (nextMaster) {
+      setIsCipherLocked(false);
+      setIsBasementLocked(false);
+      if (pendingProjectBasementRef.current) {
+        const pendingOv = pendingProjectBasementRef.current;
+        pendingProjectBasementRef.current = null;
+        setCipher((cur) => {
+          const updated: DecodedCipher = {
+            ...cur,
+            overrides: mergeBasementOverrides(cur.overrides, pendingOv),
+          };
+          setDraftCipher(updated);
+          return updated;
+        });
+        setBasementDraftOverrides(pendingOv);
+      }
+      confetti({ particleCount: 70, spread: 80, origin: { y: 0.2 } });
+      showToast(
+        'Мастер-лицензия активирована! Полный доступ к шифру, подвалу, слоям, Word и Excel без ограничений и паролей.'
+      );
+      return;
+    }
 
     if (scope === 'cipher' && result.cipherSnapshot && result.cipherSnapshot.cityCode && result.cipherSnapshot.wallCode) {
       setCipher((cur) => {
@@ -932,8 +1023,12 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [activeTab]);
 
-  // Запрос пароля перед экспортом в Excel (.xlsx)
+  // Запрос пароля перед экспортом в Excel (.xlsx) — для мастер-лицензии и админ-режима сразу без пароля
   const handleExportExcel = () => {
+    if (isExcelLicensed) {
+      void handleConfirmedExportExcel();
+      return;
+    }
     if (!effectiveCipherLicensed) {
       requireCipherLicense(
         'Скачивание расчетной книги Excel доступно после активации ключа расчёта по шифру.'
@@ -1072,6 +1167,18 @@ export default function App() {
       return;
     }
 
+    if (isMasterMode) {
+      setCipher(cloned);
+      setDraftCipher(cloned);
+      setBasementDraftOverrides(loadedBasement);
+      pendingProjectBasementRef.current = null;
+      setActiveTab('task');
+      showToast(
+        `Вариант ${cloned.cityCode} (${cloned.wallCode})${hasLoadedBasement ? ' и параметры подвала' : ''} загружены (мастер-доступ, без фиксации).`
+      );
+      return;
+    }
+
     if (!effectiveCipherLicensed) {
       if (effectiveBasementLicensed && !effectiveBasementLocked) {
         if (hasLoadedBasement) {
@@ -1196,6 +1303,8 @@ export default function App() {
         onOpenInstructions={() => setIsInstructionModalOpen(true)}
         isCipherLicensed={effectiveCipherLicensed}
         isBasementLicensed={effectiveBasementLicensed}
+        isMasterMode={isMasterMode}
+        isExcelUnlocked={isExcelLicensed}
         onOpenLicenseModal={openLicenseModal}
         onRequireCipherLicense={requireCipherLicense}
         onSecretAdminTrigger={openHiddenAdminTab}
@@ -1335,7 +1444,7 @@ export default function App() {
             onChangeCipher={handleCipherChange}
             onChangeDraftCipher={(nextDraft) => {
               setDraftCipher(nextDraft);
-              if (isAdminEditMode) {
+              if (isUnrestricted) {
                 setCipher(nextDraft);
                 setBasementDraftOverrides(extractBasementOverrides(nextDraft.overrides));
               }
@@ -1392,7 +1501,7 @@ export default function App() {
             onChangeCipher={handleBasementCipherChange}
             onChangeDraftOverrides={(nextOv) => {
               setBasementDraftOverrides(nextOv);
-              if (isAdminEditMode) {
+              if (isUnrestricted) {
                 setCipher((cur) => {
                   const updated: DecodedCipher = {
                     ...cur,
@@ -1516,9 +1625,9 @@ export default function App() {
         onClose={() => setIsOverridesEditorOpen(false)}
         cipher={cipher}
         calc={calculation}
-        isAdminMode={isAdminEditMode}
+        isAdminMode={isUnrestricted}
         onUpdateCipher={(updated) => {
-          if (isAdminEditMode) {
+          if (isUnrestricted) {
             const adminUpdated: DecodedCipher = {
               ...updated,
               rawCipher: formatCipherString(updated) || updated.rawCipher,
@@ -1526,7 +1635,11 @@ export default function App() {
             setCipher(adminUpdated);
             setDraftCipher(adminUpdated);
             setBasementDraftOverrides(extractBasementOverrides(adminUpdated.overrides));
-            showToast('Параметры обновлены в режиме администратора (не забудьте сохранить пользователю).');
+            showToast(
+              isAdminEditMode
+                ? 'Параметры обновлены в режиме администратора (не забудьте сохранить пользователю).'
+                : 'Параметры и слои обновлены (мастер-лицензия — без ограничений).'
+            );
             return;
           }
 

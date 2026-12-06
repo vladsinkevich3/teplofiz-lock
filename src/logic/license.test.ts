@@ -11,6 +11,12 @@ import {
   VALID_HASHES,
   activateLicense,
   clearLicense,
+  clearAllLicenses,
+  getLicenseStatus,
+  getAllLocalManagedLicenses,
+  isMasterLicenseActive,
+  setLocalMasterPair,
+  setLocalPairArchived,
   lockCalculation,
   isCalculationLocked,
   getLockedSnapshot,
@@ -322,4 +328,101 @@ test('Схема приведения пустотной плиты (Рис. 3.2
     'Таблица 5.3 в Word должна содержать вертикально объединённые ячейки (<w:vMerge>)'
   );
 });
+
+test('Мастер-лицензия: полный доступ по одному ключу, без фиксации, переключение и отключение', async () => {
+  installMemoryLocalStorage();
+
+  const pairA = await createLocalLicensePair('Мастер А', 'админ');
+  const pairB = await createLocalLicensePair('Обычный Б', 'студент');
+
+  // Назначаем pairA мастер-лицензией
+  setLocalMasterPair(pairA.cipher.pairId);
+  const allAfterA = getAllLocalManagedLicenses();
+  assert.equal(allAfterA.find((r) => r.keyHash === pairA.cipher.keyHash)?.isMaster, true);
+  assert.equal(allAfterA.find((r) => r.keyHash === pairA.basement.keyHash)?.isMaster, true);
+  assert.equal(allAfterA.find((r) => r.keyHash === pairB.cipher.keyHash)?.isMaster, false);
+
+  // Активация мастер-ключа шифра даже на вкладке basement открывает ОБА раздела и Word
+  const act = await activateLicense('basement', pairA.cipher.keyCode);
+  assert.equal(act.success, true);
+  assert.equal(act.isMaster, true);
+  assert.equal(act.locked, false);
+  assert.equal(isMasterLicenseActive(), true);
+  assert.deepEqual(getLicenseStatus(), { cipher: true, basement: true });
+  assert.equal(isWordExportLicensed(), true);
+
+  // Фиксация расчёта для мастер-лицензии не должна срабатывать
+  lockCalculation('cipher', PDF_REFERENCE_CIPHER, PDF_REFERENCE_CIPHER.rawCipher);
+  assert.equal(isCalculationLocked('cipher'), false);
+
+  // Переключение мастера на встроенную пару снимает статус с pairA (включая активную сессию)
+  setLocalMasterPair('builtin-demo-1');
+  assert.equal(isMasterLicenseActive(), false);
+  const allAfterSwitch = getAllLocalManagedLicenses();
+  assert.equal(allAfterSwitch.find((r) => r.keyHash === pairA.cipher.keyHash)?.isMaster, false);
+  assert.equal(
+    allAfterSwitch.filter((r) => r.pairId === 'builtin-demo-1').every((r) => r.isMaster === true),
+    true
+  );
+
+  // Возвращаем мастер на pairA и отключаем ключ — отключённый мастер-ключ не работает
+  clearAllLicenses();
+  setLocalMasterPair(pairA.cipher.pairId);
+  const currentMasterCipher = getAllLocalManagedLicenses().find(
+    (r) => r.keyHash === pairA.cipher.keyHash
+  )!;
+  upsertLocalAdminLicense({ ...currentMasterCipher, active: false });
+  const disabledAct = await activateLicense('cipher', pairA.cipher.keyCode);
+  assert.equal(disabledAct.success, false);
+  assert.equal(disabledAct.disabled, true);
+  assert.equal(isMasterLicenseActive(), false);
+});
+
+test('Архив лицензий: скрытие без отключения, сохранение работоспособности и редактируемости', async () => {
+  installMemoryLocalStorage();
+
+  const pair = await createLocalLicensePair('Студент Архивный', 'гр. 11004224');
+  // Перемещаем в архив
+  setLocalPairArchived([pair.cipher, pair.basement], true);
+
+  const afterArchive = getAllLocalManagedLicenses();
+  const archCipher = afterArchive.find((r) => r.keyHash === pair.cipher.keyHash)!;
+  const archBasement = afterArchive.find((r) => r.keyHash === pair.basement.keyHash)!;
+  assert.equal(archCipher.archived, true);
+  assert.equal(archBasement.archived, true);
+  assert.equal(archCipher.active, true, 'Архивация не должна отключать ключ шифра');
+  assert.equal(archBasement.active, true, 'Архивация не должна отключать ключ подвала');
+
+  // Ключ в архиве продолжает нормально активироваться
+  const act = await activateLicense('cipher', pair.cipher.keyCode);
+  assert.equal(act.success, true);
+
+  // Запись в архиве остаётся редактируемой и сохраняет флаг archived
+  const updatedCipher = {
+    ...PDF_REFERENCE_CIPHER,
+    cityCode: 'Г27',
+    rawCipher: 'Жилое – Г27 – 9 – С13 – П9 – ПТП2 – У40 – О18',
+  };
+  upsertLocalAdminLicense({
+    ...archCipher,
+    ownerName: 'Студент Архивный (изменён)',
+    cipherSnapshot: updatedCipher,
+    locked: true,
+    rawCipherPreview: updatedCipher.rawCipher,
+    adminRevision: 1,
+  });
+  const afterEdit = getAllLocalManagedLicenses().find((r) => r.keyHash === pair.cipher.keyHash)!;
+  assert.equal(afterEdit.archived, true);
+  assert.equal(afterEdit.active, true);
+  assert.equal(afterEdit.ownerName, 'Студент Архивный (изменён)');
+  assert.equal(afterEdit.cipherSnapshot?.cityCode, 'Г27');
+
+  // Возврат из архива сохраняет все правки и активность
+  setLocalPairArchived([afterEdit, archBasement], false);
+  const restored = getAllLocalManagedLicenses().find((r) => r.keyHash === pair.cipher.keyHash)!;
+  assert.equal(restored.archived, false);
+  assert.equal(restored.active, true);
+  assert.equal(restored.cipherSnapshot?.cityCode, 'Г27');
+});
+
 

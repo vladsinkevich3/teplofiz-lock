@@ -31,6 +31,7 @@ export interface ActiveLicenseSession {
   activatedAt: string;
   isCloud?: boolean;
   adminRevision?: number;
+  isMaster?: boolean;
 }
 
 export interface KeySnapshotEntry<T = unknown> {
@@ -59,18 +60,41 @@ export interface ManagedLicenseRecord {
   basementOverrides?: Partial<CalculationOverrides> | null;
   notes?: string;
   isBuiltIn?: boolean;
+  archived?: boolean;
+  isMaster?: boolean;
   adminRevision: number;
   createdAt?: string | null;
   updatedAt?: string | null;
   source: 'cloud' | 'local';
 }
 
+const MASTER_PAIR_STORAGE_KEY = 'teplofiz_master_pair_id_v1';
+
+export function getMasterPairId(): string | null {
+  const storage = getSafeStorage();
+  if (!storage) return null;
+  return storage.getItem(MASTER_PAIR_STORAGE_KEY);
+}
+
+export function setMasterPairId(pairId: string | null): void {
+  const storage = getSafeStorage();
+  if (!storage) return;
+  if (pairId) {
+    storage.setItem(MASTER_PAIR_STORAGE_KEY, pairId);
+  } else {
+    storage.removeItem(MASTER_PAIR_STORAGE_KEY);
+  }
+  dispatchLicenseChangeEvent();
+}
+
 export interface ActivationResult {
   success: boolean;
   message: string;
   keyHash?: string;
+  activatedScope?: LicenseScope;
   restored?: boolean;
   locked?: boolean;
+  isMaster?: boolean;
   cipherSnapshot?: DecodedCipher | null;
   basementOverrides?: Partial<CalculationOverrides> | null;
   isCloud?: boolean;
@@ -414,6 +438,7 @@ export function writeLocalAdminLicenses(map: Record<string, ManagedLicenseRecord
 export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
   const localMap = readLocalAdminLicenses();
   const snapshotsMap = readKeySnapshotsMap();
+  const masterPairId = getMasterPairId();
   const merged = new Map<string, ManagedLicenseRecord>();
 
   // Сначала встроенные ключи (если ещё не переопределены)
@@ -438,6 +463,8 @@ export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
           ? ((snap?.snapshot as Partial<CalculationOverrides> | null) ?? null)
           : null,
       isBuiltIn: true,
+      archived: false,
+      isMaster: Boolean(masterPairId && b.pairId === masterPairId),
       adminRevision: 0,
       source: 'local',
     });
@@ -447,6 +474,11 @@ export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
     const snap = snapshotsMap[rec.keyHash];
     merged.set(rec.keyHash, {
       ...rec,
+      archived: Boolean(rec.archived),
+      isMaster:
+        rec.isMaster !== undefined
+          ? Boolean(rec.isMaster)
+          : Boolean(masterPairId && rec.pairId === masterPairId),
       locked: rec.locked || Boolean(snap?.locked && rec.adminRevision === 0),
       cipherSnapshot:
         rec.scope === 'cipher'
@@ -533,9 +565,12 @@ export async function createLocalLicensePair(
 
 export function upsertLocalAdminLicense(record: ManagedLicenseRecord): void {
   const map = readLocalAdminLicenses();
+  const now = new Date().toISOString();
   map[record.keyHash] = {
     ...record,
-    updatedAt: new Date().toISOString(),
+    archived: Boolean(record.archived),
+    isMaster: Boolean(record.isMaster),
+    updatedAt: now,
     source: 'local',
   };
   writeLocalAdminLicenses(map);
@@ -547,14 +582,30 @@ export function upsertLocalAdminLicense(record: ManagedLicenseRecord): void {
       clearLicense(record.scope);
       return;
     }
+    if (Boolean(currentSession.isMaster) !== Boolean(record.isMaster)) {
+      const storage = getSafeStorage();
+      if (storage) {
+        storage.setItem(
+          STORAGE_KEYS[record.scope],
+          JSON.stringify({
+            ...currentSession,
+            isMaster: Boolean(record.isMaster),
+            adminRevision: record.adminRevision,
+          })
+        );
+      }
+    }
     const snap = record.scope === 'cipher' ? record.cipherSnapshot : record.basementOverrides;
-    if (record.locked && snap) {
+    if (record.isMaster) {
+      clearCalculationLock('cipher');
+      clearCalculationLock('basement');
+    } else if (record.locked && snap) {
       saveKeySnapshot(record.keyHash, record.scope, snap, {
         locked: true,
-        lockedAt: record.lockedAt ?? new Date().toISOString(),
+        lockedAt: record.lockedAt ?? now,
         rawCipherPreview: record.rawCipherPreview,
       });
-      writeActiveLockStorage(record.scope, snap, record.lockedAt ?? new Date().toISOString());
+      writeActiveLockStorage(record.scope, snap, record.lockedAt ?? now);
     } else if (!record.locked) {
       clearSavedKeySnapshot(record.keyHash);
       clearCalculationLock(record.scope);
@@ -564,7 +615,7 @@ export function upsertLocalAdminLicense(record: ManagedLicenseRecord): void {
     if (record.locked && snap) {
       saveKeySnapshot(record.keyHash, record.scope, snap, {
         locked: true,
-        lockedAt: record.lockedAt ?? new Date().toISOString(),
+        lockedAt: record.lockedAt ?? now,
         rawCipherPreview: record.rawCipherPreview,
       });
     } else if (!record.locked) {
@@ -575,15 +626,113 @@ export function upsertLocalAdminLicense(record: ManagedLicenseRecord): void {
   dispatchLicenseChangeEvent();
 }
 
+/**
+ * Назначение или снятие мастер-лицензии в локальном реестре (поддерживает и встроенные пары).
+ * Мастер-лицензия открывает оба раздела без фиксации и без паролей на экспорт/слои.
+ */
+export function setLocalMasterPair(pairId: string | null): void {
+  const storage = getSafeStorage();
+  const map = readLocalAdminLicenses();
+  const all = getAllLocalManagedLicenses();
+  const now = new Date().toISOString();
+
+  for (const keyHash of Object.keys(map)) {
+    if (map[keyHash].isMaster && map[keyHash].pairId !== pairId) {
+      map[keyHash] = {
+        ...map[keyHash],
+        isMaster: false,
+        updatedAt: now,
+      };
+    }
+  }
+
+  if (pairId) {
+    for (const rec of all) {
+      if (rec.pairId === pairId) {
+        map[rec.keyHash] = {
+          ...(map[rec.keyHash] ?? rec),
+          isMaster: true,
+          updatedAt: now,
+          source: 'local',
+        };
+      }
+    }
+  }
+
+  writeLocalAdminLicenses(map);
+
+  if (storage) {
+    if (pairId) {
+      storage.setItem(MASTER_PAIR_STORAGE_KEY, pairId);
+    } else {
+      storage.removeItem(MASTER_PAIR_STORAGE_KEY);
+    }
+
+    // Синхронизируем активные локальные сессии в текущем браузере
+    for (const scope of ['cipher', 'basement'] as const) {
+      const ses = getActiveLicenseSession(scope);
+      if (ses && !ses.isCloud) {
+        const rec = map[ses.keyHash];
+        const nextMaster = Boolean(rec?.isMaster && rec.active !== false);
+        if (Boolean(ses.isMaster) !== nextMaster) {
+          storage.setItem(
+            STORAGE_KEYS[scope],
+            JSON.stringify({ ...ses, isMaster: nextMaster })
+          );
+        }
+        if (nextMaster) {
+          clearCalculationLock('cipher');
+          clearCalculationLock('basement');
+        }
+      }
+    }
+  }
+
+  dispatchLicenseChangeEvent();
+}
+
+/**
+ * Перемещение пары лицензий в архив или восстановление из архива (НЕ отключает ключи!).
+ */
+export function setLocalPairArchived(records: ManagedLicenseRecord[], archived: boolean): void {
+  if (records.length === 0) return;
+  const map = readLocalAdminLicenses();
+  const now = new Date().toISOString();
+
+  for (const rec of records) {
+    const existing = map[rec.keyHash] ?? rec;
+    map[rec.keyHash] = {
+      ...existing,
+      archived,
+      updatedAt: now,
+      source: 'local',
+    };
+  }
+
+  writeLocalAdminLicenses(map);
+  dispatchLicenseChangeEvent();
+}
+
 export function deleteLocalAdminLicense(keyHash: string): void {
   const map = readLocalAdminLicenses();
   const existing = map[keyHash];
   if (existing) {
+    const deletedPairId = existing.pairId;
     delete map[keyHash];
     writeLocalAdminLicenses(map);
     const session = getActiveLicenseSession(existing.scope);
     if (session && session.keyHash === keyHash) {
       clearLicense(existing.scope);
+    }
+    const masterPairId = getMasterPairId();
+    if (
+      masterPairId &&
+      masterPairId === deletedPairId &&
+      !Object.values(map).some((r) => r.pairId === deletedPairId) &&
+      !BUILT_IN_KEYS.some((b) => b.pairId === deletedPairId)
+    ) {
+      const storage = getSafeStorage();
+      storage?.removeItem(MASTER_PAIR_STORAGE_KEY);
     }
   }
   clearSavedKeySnapshot(keyHash);
@@ -615,29 +764,73 @@ export function getActiveKeyHash(scope: LicenseScope): string | null {
 export function saveActiveLicenseSession(
   scope: LicenseScope,
   keyHash: string,
-  extra?: { isCloud?: boolean; adminRevision?: number }
+  extra?: { isCloud?: boolean; adminRevision?: number; isMaster?: boolean }
 ): void {
   const storage = getSafeStorage();
   if (!storage) return;
+  const prev = getActiveLicenseSession(scope);
   const record: ActiveLicenseSession = {
     active: true,
     keyHash,
     scope,
-    activatedAt: new Date().toISOString(),
+    activatedAt: prev && prev.keyHash === keyHash ? prev.activatedAt : new Date().toISOString(),
     isCloud: extra?.isCloud ?? false,
     adminRevision: extra?.adminRevision ?? 0,
+    isMaster: extra?.isMaster ?? false,
   };
   storage.setItem(STORAGE_KEYS[scope], JSON.stringify(record));
   dispatchLicenseChangeEvent();
+}
+
+function isSessionMaster(
+  session: ActiveLicenseSession | null,
+  localMap: Record<string, ManagedLicenseRecord>,
+  masterPairId: string | null
+): boolean {
+  if (!session) return false;
+  const localRec = localMap[session.keyHash];
+  if (localRec && localRec.active === false) {
+    return false;
+  }
+  if (session.isMaster === true) {
+    return true;
+  }
+  if (localRec?.isMaster === true) {
+    return true;
+  }
+  if (masterPairId && !session.isCloud) {
+    if (localRec) {
+      return localRec.isMaster !== false && localRec.pairId === masterPairId;
+    }
+    const builtIn = BUILT_IN_KEYS.find((b) => b.hash === session.keyHash);
+    if (builtIn && builtIn.pairId === masterPairId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Проверка, активна ли в текущей сессии мастер-лицензия (без каких-либо ограничений)
+ */
+export function isMasterLicenseActive(): boolean {
+  const localMap = readLocalAdminLicenses();
+  const masterPairId = getMasterPairId();
+  return (
+    isSessionMaster(getActiveLicenseSession('cipher'), localMap, masterPairId) ||
+    isSessionMaster(getActiveLicenseSession('basement'), localMap, masterPairId)
+  );
 }
 
 /**
  * Проверка, активирована ли лицензия для указанной области
  */
 export function isLicenseActive(scope: LicenseScope): boolean {
+  if (isMasterLicenseActive()) {
+    return true;
+  }
   const session = getActiveLicenseSession(scope);
   if (!session) return false;
-  // Проверка, не отключил ли локальный админ эту лицензию
   const localMap = readLocalAdminLicenses();
   const localRec = localMap[session.keyHash];
   if (localRec && localRec.active === false) {
@@ -647,9 +840,10 @@ export function isLicenseActive(scope: LicenseScope): boolean {
 }
 
 /**
- * Проверка, открыт ли доступ к отчёту Word (требуются ОБА ключа: шифр и подвал)
+ * Проверка, открыт ли доступ к отчёту Word (требуются ОБА ключа: шифр и подвал, либо мастер-лицензия)
  */
 export function isWordExportLicensed(status?: LicenseStatus): boolean {
+  if (!status && isMasterLicenseActive()) return true;
   const s = status ?? getLicenseStatus();
   return Boolean(s.cipher && s.basement);
 }
@@ -658,6 +852,9 @@ export function isWordExportLicensed(status?: LicenseStatus): boolean {
  * Получение текущего статуса всех лицензий
  */
 export function getLicenseStatus(): LicenseStatus {
+  if (isMasterLicenseActive()) {
+    return { cipher: true, basement: true };
+  }
   return {
     cipher: isLicenseActive('cipher'),
     basement: isLicenseActive('basement'),
@@ -691,15 +888,16 @@ export async function activateLicense(
   const computedHash = await hashLicenseKey(trimmed);
   const localMap = readLocalAdminLicenses();
   const localRec = localMap[computedHash];
+  const builtInRec = BUILT_IN_KEYS.find((b) => b.hash === computedHash);
+  const masterPairId = getMasterPairId();
+  const keyPairId = localRec?.pairId ?? builtInRec?.pairId ?? null;
+  const isKeyMaster = Boolean(
+    localRec?.isMaster === true ||
+      (masterPairId && keyPairId && keyPairId === masterPairId && localRec?.isMaster !== false)
+  );
 
   // Если ключ есть в локальном админ-реестре
   if (localRec) {
-    if (localRec.scope !== scope) {
-      return {
-        success: false,
-        message: `Этот ключ предназначен для области «${SCOPES_INFO[localRec.scope].title}», а не «${SCOPES_INFO[scope].title}».`,
-      };
-    }
     if (!localRec.active) {
       return {
         success: false,
@@ -707,14 +905,56 @@ export async function activateLicense(
         message: 'Эта лицензия отключена администратором. Обратитесь к администратору.',
       };
     }
+    if (localRec.scope !== scope && !isKeyMaster) {
+      return {
+        success: false,
+        message: `Этот ключ предназначен для области «${SCOPES_INFO[localRec.scope].title}», а не «${SCOPES_INFO[scope].title}».`,
+      };
+    }
   } else if (!VALID_HASHES[scope].has(computedHash)) {
-    return {
-      success: false,
-      message: `Неверный ключ для области «${SCOPES_INFO[scope].title}». Проверьте правильность ввода символов.`,
-    };
+    if (!(builtInRec && isKeyMaster)) {
+      return {
+        success: false,
+        message: `Неверный ключ для области «${SCOPES_INFO[scope].title}». Проверьте правильность ввода символов.`,
+      };
+    }
   }
 
+  const targetScope: LicenseScope = localRec?.scope ?? builtInRec?.scope ?? scope;
+
   try {
+    if (isKeyMaster) {
+      clearCalculationLock('cipher');
+      clearCalculationLock('basement');
+
+      if (localRec && !localRec.activated) {
+        localMap[computedHash] = {
+          ...localRec,
+          activated: true,
+          activatedAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        writeLocalAdminLicenses(localMap);
+      }
+
+      saveActiveLicenseSession(targetScope, computedHash, {
+        isCloud: false,
+        adminRevision: localRec?.adminRevision ?? 0,
+        isMaster: true,
+      });
+
+      return {
+        success: true,
+        keyHash: computedHash,
+        activatedScope: targetScope,
+        restored: false,
+        locked: false,
+        isMaster: true,
+        message:
+          'Мастер-лицензия активирована! Открыт полный доступ к шифру, подвалу, слоям, Word и Excel без ограничений и фиксации.',
+      };
+    }
+
     // Проверяем, был ли ранее зафиксирован расчёт за этим ключом!
     const vaultEntry = getSavedKeySnapshot<unknown>(computedHash);
     const adminSnap =
@@ -760,14 +1000,17 @@ export async function activateLicense(
     saveActiveLicenseSession(scope, computedHash, {
       isCloud: false,
       adminRevision: localRec?.adminRevision ?? 0,
+      isMaster: false,
     });
 
     if (isLocked && restoredSnapshot) {
       return {
         success: true,
         keyHash: computedHash,
+        activatedScope: scope,
         restored: true,
         locked: true,
+        isMaster: false,
         cipherSnapshot: scope === 'cipher' ? (restoredSnapshot as DecodedCipher) : undefined,
         basementOverrides:
           scope === 'basement' ? (restoredSnapshot as Partial<CalculationOverrides>) : undefined,
@@ -781,8 +1024,10 @@ export async function activateLicense(
     return {
       success: true,
       keyHash: computedHash,
+      activatedScope: scope,
       restored: false,
       locked: false,
+      isMaster: false,
       cipherSnapshot: scope === 'cipher' ? (adminSnap as DecodedCipher | null) : undefined,
       basementOverrides:
         scope === 'basement' ? (adminSnap as Partial<CalculationOverrides> | null) : undefined,
@@ -838,6 +1083,9 @@ export function lockCalculation<T>(
   snapshot: T,
   rawCipherPreview?: string
 ): void {
+  if (isMasterLicenseActive()) {
+    return;
+  }
   try {
     const now = new Date().toISOString();
     writeActiveLockStorage(scope, snapshot, now);
@@ -926,7 +1174,8 @@ export function subscribeLicenseChanges(callback: () => void): () => void {
     if (
       e.key === STORAGE_KEYS.cipher ||
       e.key === STORAGE_KEYS.basement ||
-      e.key === LOCAL_ADMIN_LICENSES_KEY
+      e.key === LOCAL_ADMIN_LICENSES_KEY ||
+      e.key === MASTER_PAIR_STORAGE_KEY
     ) {
       callback();
     }

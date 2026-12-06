@@ -22,6 +22,7 @@ import {
   HelpCircle,
   KeyRound,
   ShieldCheck,
+  Crown,
 } from 'lucide-react';
 import { FullCourseworkCalculation } from '../logic/calculations';
 import { LicenseScope } from '../logic/license';
@@ -42,6 +43,8 @@ interface HeaderProps {
   onOpenInstructions?: () => void;
   isCipherLicensed?: boolean;
   isBasementLicensed?: boolean;
+  isMasterMode?: boolean;
+  isExcelUnlocked?: boolean;
   onOpenLicenseModal?: (scope?: LicenseScope) => void;
   onRequireCipherLicense?: (message?: string) => void;
   onSecretAdminTrigger?: () => void;
@@ -63,6 +66,8 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenInstructions,
   isCipherLicensed = true,
   isBasementLicensed = false,
+  isMasterMode = false,
+  isExcelUnlocked = false,
   onOpenLicenseModal,
   onRequireCipherLicense,
   onSecretAdminTrigger,
@@ -140,34 +145,42 @@ export const Header: React.FC<HeaderProps> = ({
                   onClick={() => onOpenLicenseModal(isCipherLicensed ? 'basement' : 'cipher')}
                   data-testid="header-license-btn"
                   className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
-                    isCipherLicensed && isBasementLicensed
+                    isMasterMode
+                      ? 'bg-amber-500/20 text-amber-200 border-amber-400/60 hover:bg-amber-500/30 shadow-sm shadow-amber-900/40'
+                      : isCipherLicensed && isBasementLicensed
                       ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-600/30'
                       : isCipherLicensed
                       ? 'bg-blue-600/20 text-blue-300 border-blue-500/40 hover:bg-blue-600/30'
                       : 'bg-amber-600/20 text-amber-300 border-amber-500/40 hover:bg-amber-600/30'
                   }`}
                   title={
-                    isCipherLicensed && isBasementLicensed
+                    isMasterMode
+                      ? 'Активна мастер-лицензия: полный доступ без фиксации и без паролей'
+                      : isCipherLicensed && isBasementLicensed
                       ? 'Все лицензии активны (Шифр и Подвал)'
                       : isCipherLicensed
                       ? 'Лицензия на шифр активна. Подвал заблокирован.'
                       : 'Режим примера (демо). Нажмите для активации ключа.'
                   }
                 >
-                  {isCipherLicensed ? (
+                  {isMasterMode ? (
+                    <Crown className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+                  ) : isCipherLicensed ? (
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                   ) : (
                     <Lock className="w-3.5 h-3.5 shrink-0 text-amber-400" />
                   )}
                   <span className="hidden sm:inline">
-                    {isCipherLicensed && isBasementLicensed
+                    {isMasterMode
+                      ? 'Мастер-доступ'
+                      : isCipherLicensed && isBasementLicensed
                       ? 'Лицензии: Полные'
                       : isCipherLicensed
                       ? 'Шифр: Активен'
                       : 'Режим примера'}
                   </span>
                   <span className="sm:hidden">
-                    {isCipherLicensed ? 'Ключ' : 'Демо'}
+                    {isMasterMode ? 'Мастер' : isCipherLicensed ? 'Ключ' : 'Демо'}
                   </span>
                 </button>
               )}
@@ -319,6 +332,17 @@ export const Header: React.FC<HeaderProps> = ({
                     Лицензия и доступ
                   </div>
                   <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
+                    {isMasterMode && (
+                      <div className="flex items-center justify-between text-xs pb-1.5 mb-1 border-b border-amber-500/25">
+                        <span className="text-amber-200 font-semibold flex items-center gap-1.5">
+                          <Crown className="w-3.5 h-3.5 text-amber-300" />
+                          <span>Режим:</span>
+                        </span>
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40">
+                          МАСТЕР · БЕЗ ЛИМИТОВ
+                        </span>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-slate-300">Расчет по шифру:</span>
                       <span
@@ -390,7 +414,11 @@ export const Header: React.FC<HeaderProps> = ({
                     <FileSpreadsheet className="w-4 h-4 shrink-0" />
                     <span>Скачать Excel (.xlsx)</span>
                   </span>
-                  <Lock className="w-3.5 h-3.5 opacity-80 shrink-0" />
+                  {isExcelUnlocked ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200 shrink-0" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5 opacity-80 shrink-0" />
+                  )}
                 </button>
 
                 {onExportWord && (
