@@ -11,7 +11,11 @@ import { TaskCipherInput } from './components/TaskCipherInput';
 import { WallCalculator } from './components/WallCalculator';
 import { MoistureChart } from './components/MoistureChart';
 import { RoofCalculator } from './components/RoofCalculator';
-import { BasementCalculator } from './components/BasementCalculator';
+import {
+  BasementCalculator,
+  BASEMENT_OVERRIDE_KEYS,
+  extractBasementOverrides,
+} from './components/BasementCalculator';
 import { WindowCalculator } from './components/WindowCalculator';
 import { AutoCadCalculator } from './components/AutoCadCalculator';
 import { ReportPreview } from './components/ReportPreview';
@@ -21,20 +25,94 @@ import { CalculationOverridesEditor } from './components/CalculationOverridesEdi
 import { MaterialsCatalogModal } from './components/MaterialsCatalogModal';
 import { InstructionModal } from './components/InstructionModal';
 import { NormativeWarningBanner } from './components/NormativeWarningBanner';
-import { DecodedCipher, PDF_REFERENCE_CIPHER } from './logic/decodeCipher';
+import { LicenseModal } from './components/LicenseModal';
+import {
+  DecodedCipher,
+  CalculationOverrides,
+  PDF_REFERENCE_CIPHER,
+} from './logic/decodeCipher';
 import { calculateCoursework } from './logic/calculations';
 import { exportCourseworkToExcel } from './export/excelExport';
 import { exportCourseworkToWord } from './export/wordExport';
 import { exportReportToPdf } from './export/pdfExport';
 import { saveProject } from './db/projectsDb';
+import {
+  LicenseScope,
+  LicenseStatus,
+  getLicenseStatus,
+  subscribeLicenseChanges,
+  isCalculationLocked,
+  getLockedSnapshot,
+  lockCalculation,
+} from './logic/license';
+
+function mergeBasementOverrides(
+  baseOverrides: CalculationOverrides | undefined,
+  basementOv: Partial<CalculationOverrides>
+): CalculationOverrides | undefined {
+  const next: CalculationOverrides = { ...(baseOverrides || {}) };
+  for (const key of BASEMENT_OVERRIDE_KEYS) {
+    if (basementOv[key] === undefined) {
+      delete next[key];
+    } else {
+      (next as Record<string, unknown>)[key] = basementOv[key];
+    }
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+function stripBasementOverrides(
+  baseOverrides: CalculationOverrides | undefined
+): CalculationOverrides | undefined {
+  if (!baseOverrides) return undefined;
+  const next: CalculationOverrides = { ...baseOverrides };
+  for (const key of BASEMENT_OVERRIDE_KEYS) {
+    delete next[key];
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+function loadInitialCipher(): DecodedCipher {
+  const status = getLicenseStatus();
+  let initial: DecodedCipher = PDF_REFERENCE_CIPHER;
+  if (status.cipher && isCalculationLocked('cipher')) {
+    const snap = getLockedSnapshot<DecodedCipher>('cipher');
+    if (snap && snap.cityCode && snap.wallCode) {
+      initial = snap;
+    }
+  }
+  if (status.basement && isCalculationLocked('basement')) {
+    const bSnap = getLockedSnapshot<Partial<CalculationOverrides>>('basement');
+    if (bSnap) {
+      initial = {
+        ...initial,
+        overrides: mergeBasementOverrides(initial.overrides, bSnap),
+      };
+    }
+  }
+  return initial;
+}
 
 export default function App() {
-  const [cipher, setCipher] = useState<DecodedCipher>(PDF_REFERENCE_CIPHER);
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatus>(() => getLicenseStatus());
+  const [cipher, setCipher] = useState<DecodedCipher>(() => loadInitialCipher());
+  const [draftCipher, setDraftCipher] = useState<DecodedCipher>(() => loadInitialCipher());
+  const [basementDraftOverrides, setBasementDraftOverrides] = useState<Partial<CalculationOverrides>>(
+    () => extractBasementOverrides(loadInitialCipher().overrides)
+  );
+  const [isCipherLocked, setIsCipherLocked] = useState<boolean>(
+    () => getLicenseStatus().cipher && isCalculationLocked('cipher')
+  );
+  const [isBasementLocked, setIsBasementLocked] = useState<boolean>(
+    () => getLicenseStatus().basement && isCalculationLocked('basement')
+  );
   const [activeTab, setActiveTab] = useState<string>('task');
   const [isProjectsModalOpen, setIsProjectsModalOpen] = useState<boolean>(false);
   const [passwordModalTarget, setPasswordModalTarget] = useState<ExportPasswordTarget | null>(null);
   const [isMaterialsCatalogOpen, setIsMaterialsCatalogOpen] = useState<boolean>(false);
   const [isOverridesEditorOpen, setIsOverridesEditorOpen] = useState<boolean>(false);
+  const [isLicenseModalOpen, setIsLicenseModalOpen] = useState<boolean>(false);
+  const [licenseModalScope, setLicenseModalScope] = useState<LicenseScope>('cipher');
   const [isInstructionModalOpen, setIsInstructionModalOpen] = useState<boolean>(() => {
     try {
       return localStorage.getItem('hide_instructions_on_startup') !== 'true';
@@ -45,12 +123,52 @@ export default function App() {
   const [autoCadTarget, setAutoCadTarget] = useState<'wall' | 'roof_void' | 'basement'>('wall');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  // Синхронизация статусов лицензий и сброс фиксации при сбросе ключа
+  useEffect(() => {
+    const unsubscribe = subscribeLicenseChanges(() => {
+      const nextStatus = getLicenseStatus();
+      const nextCipherLocked = nextStatus.cipher && isCalculationLocked('cipher');
+      const nextBasementLocked = nextStatus.basement && isCalculationLocked('basement');
+
+      setLicenseStatus((prev) => {
+        if (prev.cipher && !nextStatus.cipher) {
+          setCipher((cur) => {
+            const preservedBasement = nextStatus.basement
+              ? extractBasementOverrides(cur.overrides)
+              : {};
+            const reset: DecodedCipher = {
+              ...PDF_REFERENCE_CIPHER,
+              overrides: mergeBasementOverrides(PDF_REFERENCE_CIPHER.overrides, preservedBasement),
+            };
+            setDraftCipher(reset);
+            return reset;
+          });
+        }
+        if (prev.basement && !nextStatus.basement) {
+          setCipher((cur) => {
+            const cleaned: DecodedCipher = {
+              ...cur,
+              overrides: stripBasementOverrides(cur.overrides),
+            };
+            setBasementDraftOverrides(extractBasementOverrides(cleaned.overrides));
+            return cleaned;
+          });
+        }
+        return nextStatus;
+      });
+
+      setIsCipherLocked(nextCipherLocked);
+      setIsBasementLocked(nextBasementLocked);
+    });
+    return unsubscribe;
+  }, []);
+
   const hasOverrides = Boolean(
     cipher.overrides &&
       Object.values(cipher.overrides).some((v) => v !== undefined && v !== null)
   );
 
-  // Мгновенный перерасчет всей курсовой работы
+  // Мгновенный перерасчет всей курсовой работы (обновляется только по зафиксированному cipher)
   const calculation = useMemo(() => {
     return calculateCoursework(cipher);
   }, [cipher]);
@@ -60,12 +178,131 @@ export default function App() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
+  const requireCipherLicense = (message?: string) => {
+    showToast(message || 'Для изменения параметров или ввода шифра задания требуется ключ активации.');
+    setLicenseModalScope('cipher');
+    setIsLicenseModalOpen(true);
+  };
+
+  const requireBasementLicense = (message?: string) => {
+    showToast(message || 'Для изменения параметров и расчёта подвала требуется отдельный ключ активации.');
+    setLicenseModalScope('basement');
+    setIsLicenseModalOpen(true);
+  };
+
+  const openLicenseModal = (scope: LicenseScope = 'cipher') => {
+    setLicenseModalScope(scope);
+    setIsLicenseModalOpen(true);
+  };
+
+  const handleCipherChange = (newCipher: DecodedCipher) => {
+    if (!licenseStatus.cipher) {
+      requireCipherLicense('Для смены параметров здания или шифра активируйте ключ расчёта по шифру.');
+      return;
+    }
+    setCipher(newCipher);
+    if (isCipherLocked) {
+      lockCalculation('cipher', newCipher);
+    }
+  };
+
+  // Применение черновика шифра по кнопке «Рассчитать» и фиксация шифра
+  const handleCommitCipher = () => {
+    if (!licenseStatus.cipher) {
+      requireCipherLicense('Для расчёта по собственному шифру активируйте ключ расчёта по шифру.');
+      return;
+    }
+    if (isCipherLocked) {
+      showToast('Шифр уже зафиксирован после расчёта и не может быть изменён.');
+      return;
+    }
+    const committedBasement = extractBasementOverrides(cipher.overrides);
+    const mergedOverrides = mergeBasementOverrides(draftCipher.overrides, committedBasement);
+    const committed: DecodedCipher = {
+      ...draftCipher,
+      overrides: mergedOverrides,
+    };
+    setCipher(committed);
+    setDraftCipher(committed);
+    setIsCipherLocked(true);
+    lockCalculation('cipher', committed);
+    confetti({ particleCount: 40, spread: 55, origin: { y: 0.25 } });
+    showToast(`Расчёт выполнен (${committed.cityCode}, ${committed.wallCode})! Шифр зафиксирован.`);
+  };
+
+  const handleResetDraftCipher = () => {
+    setDraftCipher(cipher);
+    showToast('Нерассчитанные правки шифра отменены.');
+  };
+
+  const handleUpdateStudentInfo = (patch: { studentName?: string; groupName?: string }) => {
+    if (!licenseStatus.cipher) {
+      requireCipherLicense('Для изменения данных студента активируйте ключ расчёта по шифру.');
+      return;
+    }
+    setDraftCipher((prev) => ({ ...prev, ...patch }));
+    setCipher((prev) => {
+      const updated = { ...prev, ...patch };
+      if (isCipherLocked) {
+        lockCalculation('cipher', updated);
+      }
+      return updated;
+    });
+  };
+
+  // Изменение подвала (по отдельному ключу 'basement') — используется после фиксации для подбора δут/λут и округления
+  const handleBasementCipherChange = (newCipher: DecodedCipher) => {
+    if (!licenseStatus.basement) {
+      requireBasementLicense('Для изменения параметров подвала активируйте ключ для раздела подвала.');
+      return;
+    }
+    setCipher(newCipher);
+    const bOv = extractBasementOverrides(newCipher.overrides);
+    setBasementDraftOverrides(bOv);
+    if (isBasementLocked) {
+      lockCalculation('basement', bOv);
+    }
+  };
+
+  // Применение черновика подвала по кнопке «Рассчитать» и фиксация параметров подвала
+  const handleCommitBasement = () => {
+    if (!licenseStatus.basement) {
+      requireBasementLicense('Для выполнения расчёта подвала активируйте ключ для раздела подвала.');
+      return;
+    }
+    if (isBasementLocked) {
+      showToast('Параметры подвала уже зафиксированы после расчёта.');
+      return;
+    }
+    const nextCipher: DecodedCipher = {
+      ...cipher,
+      overrides: mergeBasementOverrides(cipher.overrides, basementDraftOverrides),
+    };
+    setCipher(nextCipher);
+    setIsBasementLocked(true);
+    lockCalculation('basement', basementDraftOverrides);
+    if (isCipherLocked) {
+      lockCalculation('cipher', nextCipher);
+    }
+    confetti({ particleCount: 40, spread: 55, origin: { y: 0.25 } });
+    showToast('Расчёт подвала выполнен! Исходные параметры подвала зафиксированы.');
+  };
+
+  const handleResetBasementDraft = () => {
+    setBasementDraftOverrides(extractBasementOverrides(cipher.overrides));
+    showToast('Нерассчитанные правки подвала отменены.');
+  };
+
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [activeTab]);
 
   // Запрос пароля перед экспортом в Excel (.xlsx)
   const handleExportExcel = () => {
+    if (!licenseStatus.cipher) {
+      requireCipherLicense('Скачивание расчетной книги Excel доступно после активации ключа расчёта по шифру.');
+      return;
+    }
     setPasswordModalTarget('excel');
   };
 
@@ -82,6 +319,10 @@ export default function App() {
 
   // Запрос пароля перед экспортом в Microsoft Word (.docx)
   const handleExportWord = () => {
+    if (!licenseStatus.cipher) {
+      requireCipherLicense('Скачивание пояснительной записки Word доступно после активации ключа расчёта по шифру.');
+      return;
+    }
     setPasswordModalTarget('word');
   };
 
@@ -98,6 +339,10 @@ export default function App() {
 
   // Экспорт в PDF
   const handleExportPdf = async () => {
+    if (!licenseStatus.cipher) {
+      requireCipherLicense('Формирование академического PDF-отчета доступно после активации ключа расчёта по шифру.');
+      return;
+    }
     setActiveTab('report');
     showToast('Формируем PDF-отчет (ГОСТ 2.105-95)...');
 
@@ -145,6 +390,10 @@ export default function App() {
 
   // Быстрое сохранение
   const handleQuickSave = async () => {
+    if (!licenseStatus.cipher) {
+      requireCipherLicense('Сохранение вариантов в базу проектов доступно после активации ключа расчёта по шифру.');
+      return;
+    }
     await saveProject({
       name: `Проект ${cipher.cityCode} (${cipher.wallCode}) - ${cipher.studentName || 'Студент'}`,
       cipher,
@@ -171,6 +420,10 @@ export default function App() {
         onExportPdf={handleExportPdf}
         onPrint={handlePrint}
         onOpenInstructions={() => setIsInstructionModalOpen(true)}
+        isCipherLicensed={licenseStatus.cipher}
+        isBasementLicensed={licenseStatus.basement}
+        onOpenLicenseModal={openLicenseModal}
+        onRequireCipherLicense={requireCipherLicense}
       />
 
       {/* Уведомления Toast */}
@@ -192,11 +445,20 @@ export default function App() {
         {activeTab === 'task' && (
           <TaskCipherInput
             cipher={cipher}
+            draftCipher={draftCipher}
             calc={calculation}
-            onChangeCipher={setCipher}
+            onChangeCipher={handleCipherChange}
+            onChangeDraftCipher={setDraftCipher}
+            onCommitCipher={handleCommitCipher}
+            onResetDraftCipher={handleResetDraftCipher}
+            onUpdateStudentInfo={handleUpdateStudentInfo}
+            isCipherLocked={isCipherLocked}
             onOpenOverridesEditor={() => setIsOverridesEditorOpen(true)}
             onExportExcel={handleExportExcel}
             onExportWord={handleExportWord}
+            isCipherLicensed={licenseStatus.cipher}
+            onRequireCipherLicense={requireCipherLicense}
+            onOpenLicenseModal={() => openLicenseModal('cipher')}
           />
         )}
 
@@ -204,7 +466,7 @@ export default function App() {
           <WallCalculator
             calc={calculation}
             cipher={cipher}
-            onChangeCipher={setCipher}
+            onChangeCipher={handleCipherChange}
             onOpenOverridesEditor={() => setIsOverridesEditorOpen(true)}
           />
         )}
@@ -224,7 +486,7 @@ export default function App() {
           <RoofCalculator
             calc={calculation}
             cipher={cipher}
-            onChangeCipher={setCipher}
+            onChangeCipher={handleCipherChange}
             onOpenOverridesEditor={() => setIsOverridesEditorOpen(true)}
             onViewMoistureChart={() => setActiveTab('moisture')}
           />
@@ -234,7 +496,15 @@ export default function App() {
           <BasementCalculator
             calc={calculation}
             cipher={cipher}
-            onChangeCipher={setCipher}
+            draftOverrides={basementDraftOverrides}
+            onChangeCipher={handleBasementCipherChange}
+            onChangeDraftOverrides={setBasementDraftOverrides}
+            onCommitBasement={handleCommitBasement}
+            onResetBasementDraft={handleResetBasementDraft}
+            isBasementLicensed={licenseStatus.basement}
+            isBasementLocked={isBasementLocked}
+            onRequireBasementLicense={requireBasementLicense}
+            onOpenLicenseModal={() => openLicenseModal('basement')}
             onOpenOverridesEditor={() => setIsOverridesEditorOpen(true)}
             onViewMoistureChart={() => setActiveTab('moisture')}
             onOpenAutoCad={() => {
@@ -248,7 +518,7 @@ export default function App() {
           <WindowCalculator
             calc={calculation}
             cipher={cipher}
-            onChangeCipher={setCipher}
+            onChangeCipher={handleCipherChange}
             onOpenOverridesEditor={() => setIsOverridesEditorOpen(true)}
           />
         )}
@@ -301,9 +571,31 @@ export default function App() {
         isOpen={isProjectsModalOpen}
         onClose={() => setIsProjectsModalOpen(false)}
         currentCipher={cipher}
+        isCipherLicensed={licenseStatus.cipher}
+        onRequireCipherLicense={requireCipherLicense}
         onLoadProject={(loaded) => {
-          setCipher(loaded);
-          showToast(`Загружен вариант: ${loaded.cityCode} (${loaded.wallCode})`);
+          if (isCipherLocked) {
+            showToast('Шифр зафиксирован после нажатия «Рассчитать». Для загрузки другого варианта сбросьте ключ в окне лицензии.');
+            return;
+          }
+          setDraftCipher(loaded);
+          setActiveTab('task');
+          showToast(`Вариант ${loaded.cityCode} (${loaded.wallCode}) загружен в черновик — нажмите «Рассчитать».`);
+        }}
+      />
+
+      {/* Модальное окно управления доступом и лицензиями (Шифр и Подвал) */}
+      <LicenseModal
+        isOpen={isLicenseModalOpen}
+        initialScope={licenseModalScope}
+        onClose={() => setIsLicenseModalOpen(false)}
+        onSuccess={(scope) => {
+          confetti({ particleCount: 60, spread: 70, origin: { y: 0.2 } });
+          showToast(
+            scope === 'cipher'
+              ? 'Ключ расчёта по шифру активирован! Выберите шифр и нажмите «Рассчитать».'
+              : 'Ключ для раздела подвала активирован! Введите параметры и нажмите «Рассчитать».'
+          );
         }}
       />
 
@@ -331,7 +623,51 @@ export default function App() {
         cipher={cipher}
         calc={calculation}
         onUpdateCipher={(updated) => {
-          setCipher(updated);
+          // Тип здания фиксирован заданием — защищаем от изменения на уровне состояния
+          const nextOv: CalculationOverrides | undefined = updated.overrides
+            ? {
+                ...updated.overrides,
+                buildingTypeId: cipher.overrides?.buildingTypeId,
+                ...(isBasementLocked
+                  ? {
+                      basementPlan: cipher.overrides?.basementPlan,
+                      crawlSpacePipes: cipher.overrides?.crawlSpacePipes,
+                      R_norm_basement: cipher.overrides?.R_norm_basement,
+                      basement_t_p_min: cipher.overrides?.basement_t_p_min,
+                      basementROverride: cipher.overrides?.basementROverride,
+                      basementOperatingConditionMode:
+                        cipher.overrides?.basementOperatingConditionMode,
+                    }
+                  : {}),
+              }
+            : undefined;
+          const safeCipher: DecodedCipher = {
+            ...updated,
+            buildingType: cipher.buildingType,
+            buildingTypeId: cipher.buildingTypeId,
+            ...(isCipherLocked
+              ? {
+                  rawCipher: cipher.rawCipher,
+                  cityCode: cipher.cityCode,
+                  floorsCount: cipher.floorsCount,
+                  wallCode: cipher.wallCode,
+                  roofCode: cipher.roofCode,
+                  basementCode: cipher.basementCode,
+                  insulationCode: cipher.insulationCode,
+                  windowCode: cipher.windowCode,
+                }
+              : {}),
+            overrides: nextOv,
+          };
+          setCipher(safeCipher);
+          if (isCipherLocked) {
+            lockCalculation('cipher', safeCipher);
+          }
+          if (!isBasementLocked) {
+            setBasementDraftOverrides(extractBasementOverrides(safeCipher.overrides));
+          } else {
+            lockCalculation('basement', extractBasementOverrides(safeCipher.overrides));
+          }
           showToast('Расчетные параметры и толщины обновлены!');
         }}
       />

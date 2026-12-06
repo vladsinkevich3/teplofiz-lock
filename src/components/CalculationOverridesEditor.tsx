@@ -11,7 +11,10 @@ import {
   Trash2, 
   Settings, 
   Droplets, 
-  Grid 
+  Grid,
+  Lock,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { 
   DecodedCipher, 
@@ -25,7 +28,7 @@ import {
   normalizeBasementNetworks,
 } from '../logic/basementThermalBalance';
 import { getCityClimate } from '../data/climate';
-import { BuildingTypeId, BUILDING_TYPES } from '../data/buildingTypes';
+import { BUILDING_TYPES } from '../data/buildingTypes';
 import {
   MATERIALS,
   MATERIAL_CATEGORY_ORDER,
@@ -66,6 +69,10 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
 }) => {
   const [activeTab, setActiveTab] = useState<EditorTab>('insulation');
   const [selectedLayersTarget, setSelectedLayersTarget] = useState<'wall' | 'roof' | 'basement'>('wall');
+  const [isLayersUnlocked, setIsLayersUnlocked] = useState<boolean>(false);
+  const [layersPasswordInput, setLayersPasswordInput] = useState<string>('');
+  const [layersPasswordError, setLayersPasswordError] = useState<string | null>(null);
+  const [showLayersPassword, setShowLayersPassword] = useState<boolean>(false);
 
   if (!isOpen) return null;
 
@@ -448,8 +455,17 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Settings className="w-3.5 h-3.5" />
+            {isLayersUnlocked ? (
+              <Settings className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-amber-400" />
+            )}
             <span>2. Послойный состав</span>
+            {!isLayersUnlocked && (
+              <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1.5 py-0.2 rounded font-mono">
+                пароль
+              </span>
+            )}
           </button>
 
           <button
@@ -746,8 +762,84 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
             </div>
           )}
 
-          {/* TAB 2: Послойный состав конструкций */}
+          {/* TAB 2: Послойный состав конструкций (защищен паролем V123654) */}
           {activeTab === 'layers' && (
+            !isLayersUnlocked ? (
+              <div
+                data-testid="layers-password-screen"
+                className="max-w-md mx-auto my-8 p-6 sm:p-8 bg-slate-950/90 border border-slate-800 rounded-2xl shadow-2xl text-center space-y-4"
+              >
+                <div className="w-14 h-14 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 mx-auto">
+                  <Lock className="w-7 h-7" />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="text-base font-bold text-white">
+                    Послойный состав защищен паролем
+                  </h4>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    Для просмотра и редактирования слоев конструкций стены, покрытия и перекрытия введите пароль доступа.
+                  </p>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (layersPasswordInput.trim() === 'V123654') {
+                      setIsLayersUnlocked(true);
+                      setLayersPasswordError(null);
+                    } else {
+                      setLayersPasswordError('Неверный пароль. Доступ к послойному составу закрыт.');
+                    }
+                  }}
+                  className="space-y-3 pt-2 text-left"
+                >
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-slate-300 block">
+                      Пароль доступа
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showLayersPassword ? 'text' : 'password'}
+                        data-testid="layers-password-input"
+                        value={layersPasswordInput}
+                        onChange={(e) => {
+                          setLayersPasswordInput(e.target.value);
+                          if (layersPasswordError) setLayersPasswordError(null);
+                        }}
+                        autoFocus
+                        placeholder="Введите пароль"
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 pr-10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowLayersPassword(!showLayersPassword)}
+                        aria-label={showLayersPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                      >
+                        {showLayersPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {layersPasswordError && (
+                    <div
+                      data-testid="layers-password-error"
+                      className="p-2.5 rounded-xl bg-rose-950/60 border border-rose-700/60 text-xs text-rose-200"
+                    >
+                      {layersPasswordError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    data-testid="layers-password-submit"
+                    className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition cursor-pointer shadow-md shadow-blue-950/40"
+                  >
+                    Разблокировать послойный состав
+                  </button>
+                </form>
+              </div>
+            ) : (
             <div className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
                 <div className="flex items-center gap-2">
@@ -929,6 +1021,7 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
                 </table>
               </div>
             </div>
+            )
           )}
 
           {/* TAB 3: Сечение покрытия и пустотная плита */}
@@ -1298,26 +1391,18 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
               <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-300 block mb-1">
-                      Нормативный тип здания (СН 2.04.02-2020 & СП 2.04.01-2020):
+                    <label className="text-[11px] font-semibold text-slate-300 flex items-center justify-between mb-1">
+                      <span>Нормативный тип здания:</span>
+                      <span className="text-[10px] text-amber-400 flex items-center gap-1 font-normal">
+                        <Lock className="w-3 h-3" />
+                        <span>Фиксирован заданием</span>
+                      </span>
                     </label>
                     <select
                       value={calc.internalConditions.buildingTypeId}
-                      onChange={(e) => {
-                        const bTypeId = e.target.value as BuildingTypeId;
-                        const def = BUILDING_TYPES[bTypeId];
-                        updateOverrideField('buildingTypeId', bTypeId);
-                        onUpdateCipher({
-                          ...cipher,
-                          buildingType: def.codeName,
-                          buildingTypeId: bTypeId,
-                          overrides: {
-                            ...currentOverrides,
-                            buildingTypeId: bTypeId,
-                          },
-                        });
-                      }}
-                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white text-xs outline-none focus:border-indigo-500"
+                      disabled
+                      aria-label="Нормативный тип здания (заблокирован от изменения)"
+                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-slate-400 text-xs outline-none cursor-not-allowed opacity-80"
                     >
                       {Object.values(BUILDING_TYPES).map((bt) => (
                         <option key={bt.id} value={bt.id}>
@@ -1325,8 +1410,8 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
                         </option>
                       ))}
                     </select>
-                    <p className="text-[10px] text-slate-400 mt-1">
-                      {calc.internalConditions.buildingTypeName}
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      {calc.internalConditions.buildingTypeName} • Тип здания задается шифром и не может быть изменен в параметрах.
                     </p>
                   </div>
 

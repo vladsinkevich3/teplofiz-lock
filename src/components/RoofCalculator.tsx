@@ -114,6 +114,32 @@ export const RoofCalculator: React.FC<RoofCalculatorProps> = ({
     });
   };
 
+  const handleDeltaInsMmChange = (mmVal: number | undefined) => {
+    const nextOverrides = { ...cipher.overrides };
+    if (mmVal === undefined) {
+      delete nextOverrides.roofInsulationThickness;
+    } else {
+      const meters = +(Math.max(0, mmVal) / 1000).toFixed(4);
+      nextOverrides.roofInsulationThickness = meters;
+      if (Array.isArray(nextOverrides.roofCustomLayers)) {
+        nextOverrides.roofCustomLayers = nextOverrides.roofCustomLayers.map((l) =>
+          l.isInsulation ? { ...l, thickness: meters } : l
+        );
+      }
+    }
+    onChangeCipher({ ...cipher, overrides: nextOverrides });
+  };
+
+  const handleInsLambdaChange = (val: number | undefined) => {
+    const nextOverrides = { ...cipher.overrides };
+    if (val === undefined || val <= 0) {
+      delete nextOverrides.roofInsulationConductivity;
+    } else {
+      nextOverrides.roofInsulationConductivity = +Math.max(0.01, val).toFixed(4);
+    }
+    onChangeCipher({ ...cipher, overrides: nextOverrides });
+  };
+
   return (
     <div className="space-y-6">
       {/* Карточка заголовка */}
@@ -373,6 +399,88 @@ export const RoofCalculator: React.FC<RoofCalculatorProps> = ({
                   title="Сбросить αн покрытия"
                 >
                   <RotateCcw className="w-3 h-3 text-amber-400" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Редактируемая толщина утеплителя δут и λут покрытия (как в расчете подвала) */}
+        <div className="mt-3 bg-slate-950/90 p-3.5 rounded-xl border border-indigo-500/30 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="text-[11px] font-semibold text-indigo-300 block">
+                Утеплитель покрытия δ<sub>ут</sub> и λ<sub>ут</sub> ({roof.insulation.id} — {roof.insulation.name})
+              </span>
+              <span className="text-[10px] text-slate-400 font-mono">
+                Расчетная: {(roof.delta_insulation_calc * 1000).toFixed(1)} мм | Принятая: {Math.round(roof.delta_insulation_adopted * 1000)} мм
+                {cipher.overrides?.roofInsulationThickness !== undefined ? ' (задано вручную)' : ' (автоокругление)'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <NumericInput
+                aria-label="Толщина утеплителя покрытия δут, мм"
+                data-testid="roof-delta-ins-input"
+                min={0}
+                max={600}
+                step={5}
+                value={Math.round(roof.delta_insulation_adopted * 1000)}
+                onChange={handleDeltaInsMmChange}
+                className="w-20 bg-slate-900 border border-indigo-500/60 focus:border-indigo-400 rounded-lg px-2 py-1 text-indigo-200 font-mono font-bold text-sm outline-none text-center"
+              />
+              <span className="text-xs text-slate-400">мм</span>
+              {cipher.overrides?.roofInsulationThickness !== undefined && (
+                <button
+                  type="button"
+                  data-testid="roof-delta-ins-reset"
+                  onClick={() => handleDeltaInsMmChange(undefined)}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                  title="Сбросить толщину утеплителя к авторасчету"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-indigo-400" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {[80, 100, 120, 150, 180, 200, 220, 250, 300].map((mm) => (
+              <button
+                key={mm}
+                type="button"
+                data-testid={`roof-delta-preset-${mm}`}
+                onClick={() => handleDeltaInsMmChange(mm)}
+                className={`px-2 py-1 rounded-lg font-mono border transition cursor-pointer ${
+                  Math.round(roof.delta_insulation_adopted * 1000) === mm
+                    ? 'bg-indigo-600 text-white border-indigo-400'
+                    : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
+                }`}
+              >
+                {mm} мм
+              </button>
+            ))}
+
+            <div className="flex items-center gap-1 ml-auto">
+              <label className="text-[10px] text-slate-400">λ<sub>ут</sub>=</label>
+              <NumericInput
+                aria-label="Теплопроводность утеплителя покрытия λут"
+                data-testid="roof-lambda-ins-input"
+                min={0.01}
+                max={2}
+                step={0.001}
+                value={activeInsLambda}
+                onChange={handleInsLambdaChange}
+                className="w-20 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-mono text-xs outline-none text-center"
+              />
+              {cipher.overrides?.roofInsulationConductivity !== undefined && (
+                <button
+                  type="button"
+                  data-testid="roof-lambda-ins-reset"
+                  onClick={() => handleInsLambdaChange(undefined)}
+                  className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+                  title="Сбросить λут покрытия"
+                >
+                  <RotateCcw className="w-3 h-3 text-slate-300" />
                 </button>
               )}
             </div>

@@ -31,6 +31,8 @@ interface ProjectsModalProps {
   onClose: () => void;
   currentCipher: DecodedCipher;
   onLoadProject: (cipher: DecodedCipher) => void;
+  isCipherLicensed?: boolean;
+  onRequireCipherLicense?: (message?: string) => void;
 }
 
 export const ProjectsModal: React.FC<ProjectsModalProps> = ({
@@ -38,6 +40,8 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
   onClose,
   currentCipher,
   onLoadProject,
+  isCipherLicensed = true,
+  onRequireCipherLicense,
 }) => {
   const [projects, setProjects] = useState<SavedProject[]>([]);
   const [saveName, setSaveName] = useState('');
@@ -59,6 +63,12 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
   if (!isOpen) return null;
 
   const handleSave = async () => {
+    if (!isCipherLicensed) {
+      if (onRequireCipherLicense) {
+        onRequireCipherLicense('Сохранение вариантов в базу проектов доступно после активации ключа расчёта по шифру.');
+      }
+      return;
+    }
     if (!saveName.trim()) return;
     await saveProject({
       name: saveName.trim(),
@@ -89,6 +99,12 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
   };
 
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!isCipherLicensed) {
+      if (onRequireCipherLicense) {
+        onRequireCipherLicense('Импорт проектов доступен после активации ключа расчёта по шифру.');
+      }
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
@@ -231,6 +247,12 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
                   <div className="flex items-center space-x-2 shrink-0">
                     <button
                       onClick={() => {
+                        if (!isCipherLicensed) {
+                          if (onRequireCipherLicense) {
+                            onRequireCipherLicense('Загрузка сохраненного варианта доступна после активации ключа расчёта по шифру.');
+                          }
+                          return;
+                        }
                         onLoadProject(proj.cipher);
                         onClose();
                       }}

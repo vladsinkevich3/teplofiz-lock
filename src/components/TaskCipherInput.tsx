@@ -23,27 +23,74 @@ import {
   BUILDING_TYPES,
   getHumidityRegimeName,
 } from '../data/buildingTypes';
-import { Sparkles, MapPin, Building, Layers, ShieldCheck, Thermometer, Sliders, Search, Droplets, Gauge, CheckCircle2, FileSpreadsheet, FileText, Download, Lock } from 'lucide-react';
+import { Sparkles, Thermometer, Sliders, Search, Droplets, CheckCircle2, FileSpreadsheet, FileText, Download, Lock, KeyRound, Calculator, RotateCcw, AlertTriangle } from 'lucide-react';
 import { NumericInput } from './NumericInput';
 
 interface TaskCipherInputProps {
   cipher: DecodedCipher;
+  draftCipher?: DecodedCipher;
   calc: FullCourseworkCalculation;
   onChangeCipher: (newCipher: DecodedCipher) => void;
+  onChangeDraftCipher?: (newDraft: DecodedCipher) => void;
+  onCommitCipher?: () => void;
+  onResetDraftCipher?: () => void;
+  onUpdateStudentInfo?: (patch: { studentName?: string; groupName?: string }) => void;
+  isCipherLocked?: boolean;
   onOpenOverridesEditor?: () => void;
   onExportExcel?: () => void;
   onExportWord?: () => void;
+  isCipherLicensed?: boolean;
+  onRequireCipherLicense?: (message?: string) => void;
+  onOpenLicenseModal?: () => void;
+}
+
+function getCipherSignature(c: DecodedCipher): string {
+  return JSON.stringify({
+    buildingType: c.buildingType,
+    buildingTypeId: c.overrides?.buildingTypeId ?? c.buildingTypeId ?? '',
+    cityCode: c.cityCode,
+    floorsCount: c.floorsCount,
+    wallCode: c.wallCode,
+    roofCode: c.roofCode,
+    basementCode: c.basementCode,
+    insulationCode: c.insulationCode,
+    windowCode: c.windowCode,
+    operatingConditionMode: c.overrides?.operatingConditionMode ?? 'auto',
+    operatingConditionOverride: c.overrides?.operatingConditionOverride ?? null,
+    rawCipher: c.rawCipher.trim(),
+  });
 }
 
 export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
   cipher,
+  draftCipher,
   calc,
   onChangeCipher,
+  onChangeDraftCipher,
+  onCommitCipher,
+  onResetDraftCipher,
+  onUpdateStudentInfo,
+  isCipherLocked = false,
   onOpenOverridesEditor,
   onExportExcel,
   onExportWord,
+  isCipherLicensed = true,
+  onRequireCipherLicense,
+  onOpenLicenseModal,
 }) => {
   const [citySearch, setCitySearch] = useState('');
+
+  const activeDraft = draftCipher ?? cipher;
+  const isCipherEditable = isCipherLicensed && !isCipherLocked;
+  const hasPendingChanges = useMemo(
+    () => isCipherLicensed && !isCipherLocked && getCipherSignature(activeDraft) !== getCipherSignature(cipher),
+    [activeDraft, cipher, isCipherLicensed, isCipherLocked]
+  );
+
+  const draftBuildingTypeId: BuildingTypeId =
+    activeDraft.overrides?.buildingTypeId ??
+    activeDraft.buildingTypeId ??
+    calc.internalConditions.buildingTypeId;
 
   const hasOverrides = Boolean(
     cipher.overrides &&
@@ -64,33 +111,119 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
   }, [citySearch]);
 
   const displayCities = useMemo(() => {
-    if (!cipher.cityCode || filteredCities.some((c) => c.id === cipher.cityCode)) {
+    if (!activeDraft.cityCode || filteredCities.some((c) => c.id === activeDraft.cityCode)) {
       return filteredCities;
     }
-    const currentCity = CITIES_DATA[cipher.cityCode];
+    const currentCity = CITIES_DATA[activeDraft.cityCode];
     return currentCity ? [currentCity, ...filteredCities] : filteredCities;
-  }, [filteredCities, cipher.cityCode]);
+  }, [filteredCities, activeDraft.cityCode]);
 
-  // Обработка текстового ввода шифра
+  const updateDraft = (next: DecodedCipher) => {
+    if (onChangeDraftCipher) {
+      onChangeDraftCipher(next);
+    } else {
+      onChangeCipher(next);
+    }
+  };
+
+  // Проверка и защита изменения шифра в режиме примера и после фиксации расчета
+  const guardAction = (message: string, action: () => void) => {
+    if (!isCipherLicensed) {
+      if (onRequireCipherLicense) {
+        onRequireCipherLicense(message);
+      }
+      return;
+    }
+    if (isCipherLocked) {
+      return;
+    }
+    action();
+  };
+
+  // Обработка текстового ввода шифра (в черновик — расчет не меняется до нажатия «Рассчитать»)
   const handleRawCipherChange = (val: string) => {
-    const parsed = parseTaskCipher(val);
-    onChangeCipher({
-      ...cipher,
-      ...parsed,
-      rawCipher: val,
+    guardAction('Для ввода собственного шифра задания требуется ключ активации расчёта по шифру.', () => {
+      const parsed = parseTaskCipher(val);
+      updateDraft({
+        ...activeDraft,
+        ...parsed,
+        overrides: {
+          ...activeDraft.overrides,
+          buildingTypeId: parsed.buildingTypeId ?? activeDraft.overrides?.buildingTypeId,
+          windowTerrainType: undefined,
+        },
+        rawCipher: val,
+      });
     });
   };
 
-  // Выбор пресета
+  // Выбор пресета (в черновик — расчет не меняется до нажатия «Рассчитать»)
   const loadPreset = (preset: DecodedCipher) => {
-    onChangeCipher({
-      ...preset,
-      rawCipher: formatCipherString(preset),
+    guardAction('Выбор готовых вариантов задания доступен после активации ключа расчёта по шифру.', () => {
+      updateDraft({
+        ...preset,
+        studentName: activeDraft.studentName || preset.studentName,
+        groupName: activeDraft.groupName || preset.groupName,
+        overrides: {
+          ...activeDraft.overrides,
+          buildingTypeId: preset.buildingTypeId,
+          t_indoor: undefined,
+          phi_indoor: undefined,
+          windowTerrainType: undefined,
+        },
+        rawCipher: formatCipherString(preset),
+      });
     });
+  };
+
+  const handleCalculateClick = () => {
+    if (!isCipherLicensed) {
+      onRequireCipherLicense?.('Для выполнения расчёта по собственному шифру активируйте ключ доступа.');
+      return;
+    }
+    if (isCipherLocked) return;
+    if (onCommitCipher) {
+      onCommitCipher();
+    } else {
+      onChangeCipher(activeDraft);
+    }
   };
 
   return (
     <div className="space-y-6">
+      {/* Баннер режима примера (демо-расчета), если ключ cipher не активирован */}
+      {!isCipherLicensed && (
+        <div
+          data-testid="demo-mode-banner"
+          className="bg-gradient-to-r from-amber-950/70 via-slate-900 to-blue-950/60 border border-amber-500/40 rounded-2xl p-4 sm:p-5 shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-4"
+        >
+          <div className="flex items-start sm:items-center space-x-3.5">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-bold text-white">Режим примера (ознакомительный расчет)</span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                  ДЕМО
+                </span>
+              </div>
+              <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
+                Отображается готовый пример (Верхнедвинск Г15, 9 эт., С13–П9–ПТП2–У40–О18). Вы можете свободно изучать формулы, графики Фокина и AutoCAD, а также покрутить параметры в окне «Параметры». Для ввода своего шифра и экспорта активируйте ключ.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onRequireCipherLicense?.('Для ввода собственного шифра активируйте ключ расчёта по шифру.')}
+            className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-md shadow-blue-950/50 transition flex items-center justify-center space-x-2 shrink-0 cursor-pointer"
+          >
+            <KeyRound className="w-4 h-4" />
+            <span>Ввести ключ для шифра</span>
+          </button>
+        </div>
+      )}
+
       {/* Баннер автономной книги Microsoft Excel (.xlsx) с 16 листами и экспорта в Microsoft Word (.docx) */}
       {onExportExcel && (
         <div className="bg-gradient-to-r from-emerald-950/70 via-slate-900 to-blue-950/60 border border-emerald-500/30 rounded-2xl p-5 shadow-lg">
@@ -121,7 +254,11 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={onExportExcel}
+                onClick={
+                  isCipherLicensed
+                    ? onExportExcel
+                    : () => onRequireCipherLicense?.('Скачивание расчетной книги Excel доступно после активации ключа расчёта по шифру.')
+                }
                 className="px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm shadow-lg shadow-emerald-950/50 transition flex items-center justify-center space-x-2 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
@@ -131,7 +268,11 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
               {onExportWord && (
                 <button
                   type="button"
-                  onClick={onExportWord}
+                  onClick={
+                    isCipherLicensed
+                      ? onExportWord
+                      : () => onRequireCipherLicense?.('Скачивание пояснительной записки Word доступно после активации ключа расчёта по шифру.')
+                  }
                   className="px-4 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-950/50 transition flex items-center justify-center space-x-2 cursor-pointer"
                 >
                   <FileText className="w-4 h-4" />
@@ -160,8 +301,10 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
 
         {/* Кнопки типовых пресетов и кнопка ручной корректировки */}
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <div className="flex flex-wrap gap-2">
+          <div className={`flex flex-wrap gap-2 ${isCipherLocked ? 'opacity-50 pointer-events-none select-none' : ''}`}>
             <button
+              type="button"
+              disabled={isCipherLocked}
               onClick={() => loadPreset(PDF_REFERENCE_CIPHER)}
               className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 transition flex items-center space-x-1.5 cursor-pointer"
             >
@@ -392,18 +535,156 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
 
         {/* Текстовое поле для вставки строки шифра целиком */}
         <div>
-          <label className="block text-xs font-medium text-slate-300 mb-1">
-            Строка шифра (вставьте из задания или отредактируйте):
-          </label>
-          <div className="relative">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+            <label className="block text-xs font-medium text-slate-300">
+              Строка шифра (вставьте из задания или отредактируйте, затем нажмите «Рассчитать»):
+            </label>
+            {!isCipherLicensed ? (
+              <span className="text-[11px] text-amber-400 flex items-center gap-1 font-medium">
+                <Lock className="w-3 h-3" />
+                <span>Только просмотр в демо-режиме</span>
+              </span>
+            ) : isCipherLocked ? (
+              <span className="text-[11px] text-emerald-400 flex items-center gap-1 font-medium">
+                <Lock className="w-3 h-3" />
+                <span>Шифр зафиксирован после расчёта</span>
+              </span>
+            ) : hasPendingChanges ? (
+              <span className="text-[11px] text-amber-300 flex items-center gap-1 font-semibold">
+                <AlertTriangle className="w-3 h-3" />
+                <span>Черновик изменён — расчёты обновятся после нажатия «Рассчитать»</span>
+              </span>
+            ) : null}
+          </div>
+          <div
+            className="relative"
+            onClick={
+              !isCipherLicensed
+                ? () =>
+                    guardAction(
+                      'Для ввода собственного шифра задания требуется ключ активации расчёта по шифру.',
+                      () => {}
+                    )
+                : undefined
+            }
+          >
             <input
               type="text"
-              value={cipher.rawCipher}
+              data-testid="raw-cipher-input"
+              value={activeDraft.rawCipher}
               onChange={(e) => handleRawCipherChange(e.target.value)}
               placeholder="Например: Жилое – Г27 – 12 – С11 – П3 – ПТП10 – У11 – О5"
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white font-mono placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-500 transition"
+              readOnly={!isCipherEditable}
+              disabled={isCipherLocked}
+              className={`w-full bg-slate-950 border rounded-xl px-4 py-2.5 text-sm text-white font-mono placeholder:text-slate-600 focus:outline-none transition ${
+                !isCipherLicensed
+                  ? 'border-amber-500/30 cursor-not-allowed opacity-90'
+                  : isCipherLocked
+                  ? 'border-emerald-600/50 cursor-not-allowed opacity-80 text-emerald-200'
+                  : hasPendingChanges
+                  ? 'border-amber-500/70 focus:ring-2 focus:ring-amber-500'
+                  : 'border-slate-700 focus:ring-2 focus:ring-blue-500'
+              }`}
             />
           </div>
+        </div>
+
+        {/* Панель кнопки «Рассчитать» и фиксации шифра */}
+        <div className="mt-4 pt-4 border-t border-slate-800/80">
+          {isCipherLocked ? (
+            <div
+              data-testid="cipher-locked-banner"
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-emerald-950/40 border border-emerald-500/40 rounded-xl px-4 py-3"
+            >
+              <div className="flex items-start sm:items-center gap-3">
+                <div className="w-9 h-9 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-bold text-emerald-300 flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Расчёт выполнен — шифр зафиксирован
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-300">
+                    Текущий шифр (<span className="font-mono text-white">{cipher.rawCipher}</span>) нельзя изменить. Толщину утеплителя можно подбирать на вкладках стены и покрытия.
+                  </p>
+                </div>
+              </div>
+              {onOpenLicenseModal && (
+                <button
+                  type="button"
+                  onClick={onOpenLicenseModal}
+                  className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Управление ключом</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div
+              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl px-4 py-3 border ${
+                hasPendingChanges
+                  ? 'bg-amber-950/35 border-amber-500/50'
+                  : 'bg-slate-950/70 border-slate-800'
+              }`}
+            >
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-white flex items-center gap-2 flex-wrap">
+                  <span>
+                    {hasPendingChanges
+                      ? 'Есть нерассчитанные изменения шифра'
+                      : 'Выберите шифр и нажмите «Рассчитать»'}
+                  </span>
+                  {hasPendingChanges && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                      Не рассчитано
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Без нажатия кнопки «Рассчитать» расчёты во всех разделах не изменятся.{' '}
+                  <span className="text-amber-300/90 font-medium">
+                    После нажатия «Рассчитать» шифр будет зафиксирован и изменить его будет нельзя.
+                  </span>
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {hasPendingChanges && onResetDraftCipher && (
+                  <button
+                    type="button"
+                    data-testid="cipher-reset-draft-btn"
+                    onClick={onResetDraftCipher}
+                    className="px-3 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Отменить правки</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="cipher-calculate-btn"
+                  onClick={handleCalculateClick}
+                  className={`px-5 py-2.5 rounded-xl font-bold text-xs shadow-lg transition flex items-center justify-center gap-2 cursor-pointer ${
+                    !isCipherLicensed
+                      ? 'bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40'
+                      : hasPendingChanges
+                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-950/60 ring-2 ring-emerald-400/40'
+                      : 'bg-blue-600 hover:bg-blue-500 text-white shadow-blue-950/60'
+                  }`}
+                >
+                  {isCipherLicensed ? (
+                    <Calculator className="w-4 h-4" />
+                  ) : (
+                    <Lock className="w-4 h-4" />
+                  )}
+                  <span>Рассчитать</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -458,20 +739,25 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
           </div>
 
           {/* Переключатель режима: Авто / Принудительно А / Принудительно Б */}
-          <div className="flex items-center gap-1.5 bg-slate-950 p-1.5 rounded-xl border border-slate-800 self-start lg:self-center">
+          <div className={`flex items-center gap-1.5 bg-slate-950 p-1.5 rounded-xl border border-slate-800 self-start lg:self-center ${isCipherLocked ? 'opacity-60' : ''}`}>
             <span className="text-[11px] text-slate-400 px-2 font-medium">Режим:</span>
             <button
               type="button"
+              disabled={isCipherLocked}
               onClick={() => {
-                const nextOverrides = {
-                  ...cipher.overrides,
-                  operatingConditionMode: 'auto' as const,
-                  operatingConditionOverride: undefined,
-                };
-                onChangeCipher({ ...cipher, overrides: nextOverrides });
+                guardAction('Для смены условий эксплуатации активируйте ключ расчёта по шифру.', () => {
+                  const nextOverrides = {
+                    ...activeDraft.overrides,
+                    operatingConditionMode: 'auto' as const,
+                    operatingConditionOverride: undefined,
+                  };
+                  updateDraft({ ...activeDraft, overrides: nextOverrides });
+                });
               }}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
-                !cipher.overrides?.operatingConditionMode || cipher.overrides?.operatingConditionMode === 'auto'
+              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                isCipherLocked ? 'cursor-not-allowed' : 'cursor-pointer'
+              } ${
+                !activeDraft.overrides?.operatingConditionMode || activeDraft.overrides?.operatingConditionMode === 'auto'
                   ? 'bg-blue-600 text-white shadow'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
@@ -480,16 +766,21 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
             </button>
             <button
               type="button"
+              disabled={isCipherLocked}
               onClick={() => {
-                const nextOverrides = {
-                  ...cipher.overrides,
-                  operatingConditionMode: 'A' as const,
-                  operatingConditionOverride: 'A' as const,
-                };
-                onChangeCipher({ ...cipher, overrides: nextOverrides });
+                guardAction('Для смены условий эксплуатации активируйте ключ расчёта по шифру.', () => {
+                  const nextOverrides = {
+                    ...activeDraft.overrides,
+                    operatingConditionMode: 'A' as const,
+                    operatingConditionOverride: 'A' as const,
+                  };
+                  updateDraft({ ...activeDraft, overrides: nextOverrides });
+                });
               }}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
-                cipher.overrides?.operatingConditionMode === 'A'
+              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                isCipherLocked ? 'cursor-not-allowed' : 'cursor-pointer'
+              } ${
+                activeDraft.overrides?.operatingConditionMode === 'A'
                   ? 'bg-amber-600 text-white shadow'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
@@ -498,16 +789,21 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
             </button>
             <button
               type="button"
+              disabled={isCipherLocked}
               onClick={() => {
-                const nextOverrides = {
-                  ...cipher.overrides,
-                  operatingConditionMode: 'B' as const,
-                  operatingConditionOverride: 'B' as const,
-                };
-                onChangeCipher({ ...cipher, overrides: nextOverrides });
+                guardAction('Для смены условий эксплуатации активируйте ключ расчёта по шифру.', () => {
+                  const nextOverrides = {
+                    ...activeDraft.overrides,
+                    operatingConditionMode: 'B' as const,
+                    operatingConditionOverride: 'B' as const,
+                  };
+                  updateDraft({ ...activeDraft, overrides: nextOverrides });
+                });
               }}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
-                cipher.overrides?.operatingConditionMode === 'B'
+              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                isCipherLocked ? 'cursor-not-allowed' : 'cursor-pointer'
+              } ${
+                activeDraft.overrides?.operatingConditionMode === 'B'
                   ? 'bg-indigo-600 text-white shadow'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
@@ -547,33 +843,55 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
       {/* Интерактивные селекторы по компонентам задания */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Тип здания */}
-        <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
+        <div
+          className={`bg-slate-900/60 border rounded-xl p-4 transition ${
+            !isCipherLicensed
+              ? 'border-amber-500/30'
+              : isCipherLocked
+              ? 'border-emerald-700/40'
+              : 'border-slate-800'
+          }`}
+          onClick={
+            !isCipherLicensed
+              ? () => guardAction('Для выбора типа здания активируйте ключ расчёта по шифру.', () => {})
+              : undefined
+          }
+        >
           <div className="flex items-center justify-between mb-1.5">
-            <label className="text-xs font-medium text-slate-400 block">
-              Тип здания
+            <label className="text-xs font-medium text-slate-400 flex items-center gap-1.5">
+              <span>Тип здания</span>
+              {!isCipherEditable && (
+                <Lock className={`w-3 h-3 ${!isCipherLicensed ? 'text-amber-400' : 'text-emerald-400'}`} />
+              )}
             </label>
             <span className="text-[10px] text-blue-400 font-mono">СН 2.04.02</span>
           </div>
           <select
-            value={calc.internalConditions.buildingTypeId}
+            data-testid="cipher-building-type-select"
+            value={draftBuildingTypeId}
+            disabled={!isCipherEditable}
             onChange={(e) => {
               const bTypeId = e.target.value as BuildingTypeId;
               const def = BUILDING_TYPES[bTypeId];
               const next = {
-                ...cipher,
+                ...activeDraft,
                 buildingType: def.codeName,
                 buildingTypeId: bTypeId,
                 overrides: {
-                  ...cipher.overrides,
+                  ...activeDraft.overrides,
                   buildingTypeId: bTypeId,
                   t_indoor: undefined,
                   phi_indoor: undefined,
                 },
               };
               next.rawCipher = formatCipherString(next);
-              onChangeCipher(next);
+              updateDraft(next);
             }}
-            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className={`w-full bg-slate-950 border rounded-lg px-3 py-2 text-sm text-white focus:outline-none transition ${
+              !isCipherEditable
+                ? 'border-slate-800 opacity-80 cursor-not-allowed'
+                : 'border-slate-700 focus:ring-2 focus:ring-blue-500'
+            }`}
           >
             {Object.values(BUILDING_TYPES).map((bt) => (
               <option key={bt.id} value={bt.id}>
@@ -581,16 +899,32 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
               </option>
             ))}
           </select>
-          <p className="text-[11px] text-slate-400 mt-2 line-clamp-1" title={calc.internalConditions.buildingTypeName}>
-            {calc.internalConditions.buildingTypeName}
+          <p className="text-[11px] text-slate-400 mt-2 line-clamp-1" title={BUILDING_TYPES[draftBuildingTypeId]?.name}>
+            {BUILDING_TYPES[draftBuildingTypeId]?.name ?? calc.internalConditions.buildingTypeName}
           </p>
         </div>
 
         {/* Город строительства */}
-        <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
+        <div
+          className={`bg-slate-900/60 border rounded-xl p-4 transition ${
+            !isCipherLicensed
+              ? 'border-amber-500/30'
+              : isCipherLocked
+              ? 'border-emerald-700/40'
+              : 'border-slate-800'
+          }`}
+          onClick={
+            !isCipherLicensed
+              ? () => guardAction('Для выбора пункта строительства активируйте ключ расчёта по шифру.', () => {})
+              : undefined
+          }
+        >
           <div className="flex items-center justify-between mb-1.5">
-            <label className="text-xs font-medium text-slate-400">
-              Пункт строительства (Г1 – Г{Object.keys(CITIES_DATA).length})
+            <label className="text-xs font-medium text-slate-400 flex items-center gap-1.5">
+              <span>Пункт строительства (Г1 – Г{Object.keys(CITIES_DATA).length})</span>
+              {!isCipherEditable && (
+                <Lock className={`w-3 h-3 ${!isCipherLicensed ? 'text-amber-400' : 'text-emerald-400'}`} />
+              )}
             </label>
             <span className="text-[10px] text-slate-500 font-mono">
               {filteredCities.length} из {Object.keys(CITIES_DATA).length}
@@ -603,23 +937,34 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
               type="text"
               placeholder="Поиск города по шифру / названию..."
               value={citySearch}
+              disabled={!isCipherEditable}
               onChange={(e) => setCitySearch(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className={`w-full bg-slate-950 border rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-600 focus:outline-none transition ${
+                !isCipherEditable
+                  ? 'border-slate-800 opacity-80 cursor-not-allowed'
+                  : 'border-slate-800 focus:ring-1 focus:ring-blue-500'
+              }`}
             />
           </div>
 
           <select
-            value={cipher.cityCode}
+            data-testid="cipher-city-select"
+            value={activeDraft.cityCode}
+            disabled={!isCipherEditable}
             onChange={(e) => {
               const city = e.target.value;
-              const nextOverrides = cipher.overrides
-                ? { ...cipher.overrides, windowTerrainType: undefined }
+              const nextOverrides = activeDraft.overrides
+                ? { ...activeDraft.overrides, windowTerrainType: undefined }
                 : undefined;
-              const next = { ...cipher, cityCode: city, overrides: nextOverrides };
+              const next = { ...activeDraft, cityCode: city, overrides: nextOverrides };
               next.rawCipher = formatCipherString(next);
-              onChangeCipher(next);
+              updateDraft(next);
             }}
-            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className={`w-full bg-slate-950 border rounded-lg px-3 py-2 text-sm text-white focus:outline-none transition ${
+              !isCipherEditable
+                ? 'border-slate-800 opacity-80 cursor-not-allowed'
+                : 'border-slate-700 focus:ring-2 focus:ring-blue-500'
+            }`}
           >
             {displayCities.map((c) => (
               <option key={c.id} value={c.id}>
@@ -635,48 +980,93 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
           </div>
         </div>
 
-
         {/* Этажность здания */}
-        <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
-          <label className="text-xs font-medium text-slate-400 block mb-1.5">
-            Количество этажей (N)
+        <div
+          className={`bg-slate-900/60 border rounded-xl p-4 transition ${
+            !isCipherLicensed
+              ? 'border-amber-500/30'
+              : isCipherLocked
+              ? 'border-emerald-700/40'
+              : 'border-slate-800'
+          }`}
+          onClick={
+            !isCipherLicensed
+              ? () => guardAction('Для изменения этажности здания активируйте ключ расчёта по шифру.', () => {})
+              : undefined
+          }
+        >
+          <label className="text-xs font-medium text-slate-400 flex items-center justify-between mb-1.5">
+            <span className="flex items-center gap-1.5">
+              <span>Количество этажей (N)</span>
+              {!isCipherEditable && (
+                <Lock className={`w-3 h-3 ${!isCipherLicensed ? 'text-amber-400' : 'text-emerald-400'}`} />
+              )}
+            </span>
           </label>
           <NumericInput
             integer
             min={1}
             max={35}
+            disabled={!isCipherEditable}
+            data-testid="cipher-floors-input"
             aria-label="Количество этажей N"
-            value={cipher.floorsCount}
+            value={activeDraft.floorsCount}
             onChange={(v) => {
               if (v !== undefined) {
-                const next = { ...cipher, floorsCount: Math.max(1, Math.min(35, v)) };
+                const next = { ...activeDraft, floorsCount: Math.max(1, Math.min(35, v)) };
                 next.rawCipher = formatCipherString(next);
-                onChangeCipher(next);
+                updateDraft(next);
               }
             }}
-            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className={`w-full bg-slate-950 border rounded-lg px-3 py-2 text-sm text-white focus:outline-none transition ${
+              !isCipherEditable
+                ? 'border-slate-800 opacity-80 cursor-not-allowed'
+                : 'border-slate-700 focus:ring-2 focus:ring-blue-500'
+            }`}
           />
           <p className="text-[11px] text-slate-500 mt-2">
             Высота здания (с учетом hцок={calc.window.h_plinth} м): {calc.window.H_building.toFixed(2)} м
           </p>
         </div>
 
-
-
         {/* Наружная стена (С1 - С30) */}
-        <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
-          <label className="text-xs font-medium text-slate-400 block mb-1.5">
-            Конструкция стены (С1 – С30)
+        <div
+          className={`bg-slate-900/60 border rounded-xl p-4 transition ${
+            !isCipherLicensed
+              ? 'border-amber-500/30'
+              : isCipherLocked
+              ? 'border-emerald-700/40'
+              : 'border-slate-800'
+          }`}
+          onClick={
+            !isCipherLicensed
+              ? () => guardAction('Для выбора конструкции стены активируйте ключ расчёта по шифру.', () => {})
+              : undefined
+          }
+        >
+          <label className="text-xs font-medium text-slate-400 flex items-center justify-between mb-1.5">
+            <span className="flex items-center gap-1.5">
+              <span>Конструкция стены (С1 – С30)</span>
+              {!isCipherEditable && (
+                <Lock className={`w-3 h-3 ${!isCipherLicensed ? 'text-amber-400' : 'text-emerald-400'}`} />
+              )}
+            </span>
           </label>
           <select
-            value={cipher.wallCode}
+            data-testid="cipher-wall-select"
+            value={activeDraft.wallCode}
+            disabled={!isCipherEditable}
             onChange={(e) => {
               const w = e.target.value;
-              const next = { ...cipher, wallCode: w };
+              const next = { ...activeDraft, wallCode: w };
               next.rawCipher = formatCipherString(next);
-              onChangeCipher(next);
+              updateDraft(next);
             }}
-            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className={`w-full bg-slate-950 border rounded-lg px-3 py-2 text-sm text-white focus:outline-none transition ${
+              !isCipherEditable
+                ? 'border-slate-800 opacity-80 cursor-not-allowed'
+                : 'border-slate-700 focus:ring-2 focus:ring-blue-500'
+            }`}
           >
             {Object.keys(WALL_CONSTRUCTIONS).map((k) => (
               <option key={k} value={k}>
@@ -685,24 +1075,48 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
             ))}
           </select>
           <p className="text-[11px] text-slate-500 mt-2 line-clamp-1">
-            {calc.wall.construction.typeName}
+            {WALL_CONSTRUCTIONS[activeDraft.wallCode]?.typeName ?? calc.wall.construction.typeName}
           </p>
         </div>
 
         {/* Совмещенное покрытие (П1 - П30) */}
-        <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
-          <label className="text-xs font-medium text-slate-400 block mb-1.5">
-            Покрытие / перекрытие (П1 – П30)
+        <div
+          className={`bg-slate-900/60 border rounded-xl p-4 transition ${
+            !isCipherLicensed
+              ? 'border-amber-500/30'
+              : isCipherLocked
+              ? 'border-emerald-700/40'
+              : 'border-slate-800'
+          }`}
+          onClick={
+            !isCipherLicensed
+              ? () => guardAction('Для выбора конструкции покрытия активируйте ключ расчёта по шифру.', () => {})
+              : undefined
+          }
+        >
+          <label className="text-xs font-medium text-slate-400 flex items-center justify-between mb-1.5">
+            <span className="flex items-center gap-1.5">
+              <span>Покрытие / перекрытие (П1 – П30)</span>
+              {!isCipherEditable && (
+                <Lock className={`w-3 h-3 ${!isCipherLicensed ? 'text-amber-400' : 'text-emerald-400'}`} />
+              )}
+            </span>
           </label>
           <select
-            value={cipher.roofCode}
+            data-testid="cipher-roof-select"
+            value={activeDraft.roofCode}
+            disabled={!isCipherEditable}
             onChange={(e) => {
               const r = e.target.value;
-              const next = { ...cipher, roofCode: r };
+              const next = { ...activeDraft, roofCode: r };
               next.rawCipher = formatCipherString(next);
-              onChangeCipher(next);
+              updateDraft(next);
             }}
-            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className={`w-full bg-slate-950 border rounded-lg px-3 py-2 text-sm text-white focus:outline-none transition ${
+              !isCipherEditable
+                ? 'border-slate-800 opacity-80 cursor-not-allowed'
+                : 'border-slate-700 focus:ring-2 focus:ring-blue-500'
+            }`}
           >
             {Object.keys(ROOF_CONSTRUCTIONS).map((k) => (
               <option key={k} value={k}>
@@ -716,19 +1130,43 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
         </div>
 
         {/* Перекрытие над техподпольем (ПТП1 - ПТП20) */}
-        <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
-          <label className="text-xs font-medium text-slate-400 block mb-1.5">
-            Техподполье (ПТП1 – ПТП20)
+        <div
+          className={`bg-slate-900/60 border rounded-xl p-4 transition ${
+            !isCipherLicensed
+              ? 'border-amber-500/30'
+              : isCipherLocked
+              ? 'border-emerald-700/40'
+              : 'border-slate-800'
+          }`}
+          onClick={
+            !isCipherLicensed
+              ? () => guardAction('Для выбора перекрытия техподполья активируйте ключ расчёта по шифру.', () => {})
+              : undefined
+          }
+        >
+          <label className="text-xs font-medium text-slate-400 flex items-center justify-between mb-1.5">
+            <span className="flex items-center gap-1.5">
+              <span>Техподполье (ПТП1 – ПТП20)</span>
+              {!isCipherEditable && (
+                <Lock className={`w-3 h-3 ${!isCipherLicensed ? 'text-amber-400' : 'text-emerald-400'}`} />
+              )}
+            </span>
           </label>
           <select
-            value={cipher.basementCode}
+            data-testid="cipher-basement-select"
+            value={activeDraft.basementCode}
+            disabled={!isCipherEditable}
             onChange={(e) => {
               const b = e.target.value;
-              const next = { ...cipher, basementCode: b };
+              const next = { ...activeDraft, basementCode: b };
               next.rawCipher = formatCipherString(next);
-              onChangeCipher(next);
+              updateDraft(next);
             }}
-            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className={`w-full bg-slate-950 border rounded-lg px-3 py-2 text-sm text-white focus:outline-none transition ${
+              !isCipherEditable
+                ? 'border-slate-800 opacity-80 cursor-not-allowed'
+                : 'border-slate-700 focus:ring-2 focus:ring-blue-500'
+            }`}
           >
             {Object.keys(BASEMENT_CONSTRUCTIONS).map((k) => (
               <option key={k} value={k}>
@@ -742,19 +1180,43 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
         </div>
 
         {/* Утеплитель (У1 - У50) */}
-        <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
-          <label className="text-xs font-medium text-slate-400 block mb-1.5">
-            Вид утеплителя (У1 – У50)
+        <div
+          className={`bg-slate-900/60 border rounded-xl p-4 transition ${
+            !isCipherLicensed
+              ? 'border-amber-500/30'
+              : isCipherLocked
+              ? 'border-emerald-700/40'
+              : 'border-slate-800'
+          }`}
+          onClick={
+            !isCipherLicensed
+              ? () => guardAction('Для выбора вида утеплителя активируйте ключ расчёта по шифру.', () => {})
+              : undefined
+          }
+        >
+          <label className="text-xs font-medium text-slate-400 flex items-center justify-between mb-1.5">
+            <span className="flex items-center gap-1.5">
+              <span>Вид утеплителя (У1 – У50)</span>
+              {!isCipherEditable && (
+                <Lock className={`w-3 h-3 ${!isCipherLicensed ? 'text-amber-400' : 'text-emerald-400'}`} />
+              )}
+            </span>
           </label>
           <select
-            value={cipher.insulationCode}
+            data-testid="cipher-insulation-select"
+            value={activeDraft.insulationCode}
+            disabled={!isCipherEditable}
             onChange={(e) => {
               const ins = e.target.value;
-              const next = { ...cipher, insulationCode: ins };
+              const next = { ...activeDraft, insulationCode: ins };
               next.rawCipher = formatCipherString(next);
-              onChangeCipher(next);
+              updateDraft(next);
             }}
-            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className={`w-full bg-slate-950 border rounded-lg px-3 py-2 text-sm text-white focus:outline-none transition ${
+              !isCipherEditable
+                ? 'border-slate-800 opacity-80 cursor-not-allowed'
+                : 'border-slate-700 focus:ring-2 focus:ring-blue-500'
+            }`}
           >
             {Object.keys(INSULATION_VARIANTS).map((k) => (
               <option key={k} value={k}>
@@ -773,19 +1235,43 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
         </div>
 
         {/* Оконный блок (О1 - О44) */}
-        <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 md:col-span-2">
-          <label className="text-xs font-medium text-slate-400 block mb-1.5">
-            Оконный блок (О1 – О44)
+        <div
+          className={`bg-slate-900/60 border rounded-xl p-4 md:col-span-2 transition ${
+            !isCipherLicensed
+              ? 'border-amber-500/30'
+              : isCipherLocked
+              ? 'border-emerald-700/40'
+              : 'border-slate-800'
+          }`}
+          onClick={
+            !isCipherLicensed
+              ? () => guardAction('Для выбора оконного блока активируйте ключ расчёта по шифру.', () => {})
+              : undefined
+          }
+        >
+          <label className="text-xs font-medium text-slate-400 flex items-center justify-between mb-1.5">
+            <span className="flex items-center gap-1.5">
+              <span>Оконный блок (О1 – О44)</span>
+              {!isCipherEditable && (
+                <Lock className={`w-3 h-3 ${!isCipherLicensed ? 'text-amber-400' : 'text-emerald-400'}`} />
+              )}
+            </span>
           </label>
           <select
-            value={cipher.windowCode}
+            data-testid="cipher-window-select"
+            value={activeDraft.windowCode}
+            disabled={!isCipherEditable}
             onChange={(e) => {
               const win = e.target.value;
-              const next = { ...cipher, windowCode: win };
+              const next = { ...activeDraft, windowCode: win };
               next.rawCipher = formatCipherString(next);
-              onChangeCipher(next);
+              updateDraft(next);
             }}
-            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className={`w-full bg-slate-950 border rounded-lg px-3 py-2 text-sm text-white focus:outline-none transition ${
+              !isCipherEditable
+                ? 'border-slate-800 opacity-80 cursor-not-allowed'
+                : 'border-slate-700 focus:ring-2 focus:ring-blue-500'
+            }`}
           >
             {Object.keys(WINDOW_VARIANTS).map((k) => (
               <option key={k} value={k}>
@@ -794,40 +1280,104 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
             ))}
           </select>
           <p className="text-[11px] text-slate-500 mt-2">
-            {calc.window.windowDef.profileSystem}, стеклопакет {calc.window.windowDef.glazingType}
+            {WINDOW_VARIANTS[activeDraft.windowCode]?.profileSystem ?? calc.window.windowDef.profileSystem}, стеклопакет {WINDOW_VARIANTS[activeDraft.windowCode]?.glazingType ?? calc.window.windowDef.glazingType}
           </p>
         </div>
 
-        {/* Сведения о студенте */}
-        <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 md:col-span-2">
-          <label className="text-xs font-medium text-slate-400 block mb-1.5">
-            Студент и группа (для титульного листа и отчета)
+        {/* Сведения о студенте (доступны для правки даже после фиксации шифра) */}
+        <div
+          className={`bg-slate-900/60 border rounded-xl p-4 md:col-span-2 transition ${
+            !isCipherLicensed ? 'border-amber-500/30' : 'border-slate-800'
+          }`}
+          onClick={
+            !isCipherLicensed
+              ? () => guardAction('Для изменения данных студента активируйте ключ расчёта по шифру.', () => {})
+              : undefined
+          }
+        >
+          <label className="text-xs font-medium text-slate-400 flex items-center justify-between mb-1.5">
+            <span className="flex items-center gap-1.5">
+              <span>Студент и группа (для титульного листа и отчета)</span>
+              {!isCipherLicensed && <Lock className="w-3 h-3 text-amber-400" />}
+            </span>
           </label>
           <div className="grid grid-cols-2 gap-2">
             <input
               type="text"
               placeholder="ФИО студента (напр. Заневский М. А.)"
-              value={cipher.studentName || ''}
-              onChange={(e) => onChangeCipher({ ...cipher, studentName: e.target.value })}
-              className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+              value={activeDraft.studentName || ''}
+              disabled={!isCipherLicensed}
+              onChange={(e) => {
+                const studentName = e.target.value;
+                if (onUpdateStudentInfo) {
+                  onUpdateStudentInfo({ studentName });
+                } else {
+                  onChangeCipher({ ...cipher, studentName });
+                }
+              }}
+              className={`bg-slate-950 border rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none transition ${
+                !isCipherLicensed
+                  ? 'border-slate-800 opacity-80 cursor-not-allowed'
+                  : 'border-slate-700 focus:ring-2 focus:ring-blue-500'
+              }`}
             />
             <input
               type="text"
               placeholder="Группа (напр. 110041-21)"
-              value={cipher.groupName || ''}
-              onChange={(e) => onChangeCipher({ ...cipher, groupName: e.target.value })}
-              className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+              value={activeDraft.groupName || ''}
+              disabled={!isCipherLicensed}
+              onChange={(e) => {
+                const groupName = e.target.value;
+                if (onUpdateStudentInfo) {
+                  onUpdateStudentInfo({ groupName });
+                } else {
+                  onChangeCipher({ ...cipher, groupName });
+                }
+              }}
+              className={`bg-slate-950 border rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none transition ${
+                !isCipherLicensed
+                  ? 'border-slate-800 opacity-80 cursor-not-allowed'
+                  : 'border-slate-700 focus:ring-2 focus:ring-blue-500'
+              }`}
             />
           </div>
         </div>
       </div>
 
+      {/* Нижняя кнопка «Рассчитать» при наличии нерассчитанных изменений */}
+      {hasPendingChanges && !isCipherLocked && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-950/40 border border-amber-500/50 rounded-2xl p-4 shadow-lg">
+          <div className="text-xs text-amber-200">
+            <span className="font-bold">Черновик шифра:</span>{' '}
+            <span className="font-mono text-white">{activeDraft.rawCipher}</span>
+            <span className="block text-[11px] text-amber-300/80 mt-0.5">
+              Нажмите «Рассчитать», чтобы применить изменения. После расчёта изменить шифр будет нельзя.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleCalculateClick}
+            className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg transition flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+          >
+            <Calculator className="w-4 h-4" />
+            <span>Рассчитать</span>
+          </button>
+        </div>
+      )}
+
       {/* Сводная климатическая и нормативная карточка */}
       <div className="bg-slate-900/40 border border-slate-800/80 rounded-2xl p-5">
-        <h3 className="text-sm font-semibold text-white mb-3 flex items-center space-x-2">
-          <Thermometer className="w-4 h-4 text-blue-400" />
-          <span>Сводные параметры микроклимата и нормативные требования</span>
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h3 className="text-sm font-semibold text-white flex items-center space-x-2">
+            <Thermometer className="w-4 h-4 text-blue-400" />
+            <span>Сводные параметры микроклимата и нормативные требования</span>
+          </h3>
+          {hasPendingChanges && (
+            <span className="text-[11px] text-slate-400 font-mono">
+              Отображаются данные текущего расчёта ({cipher.cityCode}, {cipher.wallCode})
+            </span>
+          )}
+        </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
           <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800/60">
             <span className="text-slate-400 block">tх.5 / tх.3 (0.92)</span>
