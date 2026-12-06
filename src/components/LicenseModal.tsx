@@ -22,20 +22,21 @@ import {
   EyeOff,
 } from 'lucide-react';
 import {
+  ActivationResult,
   LicenseScope,
   LicenseStatus,
   SCOPES_INFO,
-  activateLicense,
   clearLicense,
   getLicenseStatus,
   subscribeLicenseChanges,
 } from '../logic/license';
+import { activateLicenseWithCloud } from '../logic/firebaseLicense';
 
 interface LicenseModalProps {
   isOpen: boolean;
   initialScope?: LicenseScope;
   onClose: () => void;
-  onSuccess?: (scope: LicenseScope) => void;
+  onSuccess?: (scope: LicenseScope, result: ActivationResult) => void;
 }
 
 export const LicenseModal: React.FC<LicenseModalProps> = ({
@@ -112,13 +113,13 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
 
     setIsSubmitting(true);
     try {
-      const res = await activateLicense(activeScope, keyInput);
+      const res = await activateLicenseWithCloud(activeScope, keyInput);
       if (res.success) {
         setSuccessMessage(res.message);
         setKeyInput('');
         setLicenseStatus(getLicenseStatus());
         if (onSuccess) {
-          onSuccess(activeScope);
+          onSuccess(activeScope, res);
         }
       } else {
         setErrorMessage(res.message);
@@ -134,7 +135,9 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
   const handleResetCurrent = () => {
     clearLicense(activeScope);
     setLicenseStatus(getLicenseStatus());
-    setSuccessMessage(`Лицензия для раздела «${currentScopeInfo.title}» успешно сброшена.`);
+    setSuccessMessage(
+      `Вы вышли из ключа «${currentScopeInfo.title}». Ранее зафиксированный расчёт остался привязан к этому ключу и восстановится при повторном вводе.`
+    );
     setErrorMessage(null);
   };
 
@@ -250,10 +253,37 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
               </div>
               <p className="text-[11px] opacity-90 leading-relaxed">
                 {isCurrentActive
-                  ? 'Все возможности раздела полностью разблокированы и сохранены в вашем браузере.'
+                  ? 'Лицензия активна. При повторном вводе ключа ранее зафиксированный шифр/расчёт восстанавливается автоматически.'
                   : currentScopeInfo.description}
               </p>
             </div>
+          </div>
+
+          {/* Статус доступа к отчёту Word (.docx) */}
+          <div
+            className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border text-[11px] ${
+              licenseStatus.cipher && licenseStatus.basement
+                ? 'bg-indigo-950/50 border-indigo-500/40 text-indigo-200'
+                : 'bg-slate-950/70 border-slate-800 text-slate-400'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              {licenseStatus.cipher && licenseStatus.basement ? (
+                <Unlock className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              )}
+              <span>
+                Экспорт пояснительной записки <b>Word (.docx)</b>:
+              </span>
+            </span>
+            <span
+              className={`font-semibold shrink-0 ${
+                licenseStatus.cipher && licenseStatus.basement ? 'text-emerald-300' : 'text-amber-300'
+              }`}
+            >
+              {licenseStatus.cipher && licenseStatus.basement ? 'ОТКРЫТ (оба ключа)' : 'Нужны оба ключа'}
+            </span>
           </div>
 
           {/* Список возможностей */}
@@ -342,10 +372,10 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
                   onClick={handleResetCurrent}
                   disabled={isSubmitting}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-rose-900/40 text-slate-300 hover:text-rose-200 border border-slate-700 hover:border-rose-700/50 transition cursor-pointer disabled:opacity-50"
-                  title="Сбросить ключ для тестирования режима примера"
+                  title="Выйти из текущего ключа (при повторном вводе прежний шифр восстановится)"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Сбросить ключ (тест)</span>
+                  <span>Выйти из ключа</span>
                 </button>
               ) : (
                 <div className="text-[11px] text-slate-500">

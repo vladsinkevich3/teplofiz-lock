@@ -19,7 +19,11 @@ import {
   VerticalAlign,
   WidthType,
 } from 'docx';
-import { FullCourseworkCalculation, CrossSectionTemperaturePoint } from '../logic/calculations';
+import {
+  FullCourseworkCalculation,
+  CrossSectionTemperaturePoint,
+  calculateCoursework,
+} from '../logic/calculations';
 import { BUILDING_TYPES } from '../data/buildingTypes';
 import { WINDOW_AIR_PERMEABILITY_CLASSES } from '../data/normative';
 import {
@@ -93,19 +97,24 @@ function pText(
   });
 }
 
-function pHeading(text: string, level: 1 | 2 = 1): Paragraph {
+function pHeading(text: string, level: 1 | 2 | 3 = 1): Paragraph {
   return new Paragraph({
-    heading: level === 1 ? HeadingLevel.HEADING_1 : HeadingLevel.HEADING_2,
+    heading:
+      level === 1
+        ? HeadingLevel.HEADING_1
+        : level === 2
+        ? HeadingLevel.HEADING_2
+        : HeadingLevel.HEADING_3,
     alignment: AlignmentType.LEFT,
     spacing: {
-      before: level === 1 ? 260 : 180,
-      after: level === 1 ? 140 : 100,
+      before: level === 1 ? 260 : level === 2 ? 180 : 140,
+      after: level === 1 ? 140 : level === 2 ? 100 : 80,
     },
     children: [
       new TextRun({
         text,
         font: FONT_FAMILY,
-        size: level === 1 ? 28 : 26,
+        size: level === 1 ? 28 : level === 2 ? 26 : 24,
         bold: true,
         color: '0F172A',
       }),
@@ -332,12 +341,51 @@ export async function buildCourseworkWordDocument(
     roof.protectedVoidSection
   );
 
+  // Сопутствующий расчёт БЕЗ пароизоляции — формируется при наличии пароизоляции хотя бы в одной конструкции
+  const noVbCalc: FullCourseworkCalculation | null =
+    wall.vaporBarrier || roof.vaporBarrier || basement.vaporBarrier
+      ? calculateCoursework({
+          ...cipher,
+          overrides: {
+            ...cipher.overrides,
+            wallVaporBarrier: { materialId: 'none' },
+            roofVaporBarrier: { materialId: 'none' },
+            basementVaporBarrier: { materialId: 'none' },
+          },
+        })
+      : null;
+
+  const showWallDual = Boolean(wall.vaporBarrier) || (hasWallCondensation && Boolean(wall.unprotectedVariant));
+  const showRoofDual = Boolean(roof.vaporBarrier) || (hasRoofCondensation && Boolean(roof.unprotectedVoidSection));
+  const showBasementDual = Boolean(basement.vaporBarrier && noVbCalc);
+
   const makeProfileWordTable = (
     caption: string,
     profilePts: typeof wall.crossSectionProfile,
     isProtected: boolean,
-    elementDesc: string
+    elementDesc: string,
+    variantMode: 'single' | 'without_vb' | 'with_vb' = 'single'
   ): (Paragraph | Table)[] => {
+    const innerPts = profilePts.length > 2 ? profilePts.slice(1, -1) : profilePts;
+    const hasCond = innerPts.some((pt) => pt.delta_margin < 0);
+    const hasVbPt = profilePts.some((pt) => pt.isVaporBarrier);
+    let conclusionText: string;
+    if (variantMode === 'without_vb') {
+      conclusionText = hasCond
+        ? `Вывод по Варианту 1 (без пароизоляции): В толще ${elementDesc} возникает зона возможной конденсации (e_x ≥ E_x) — требуется устройство расчетного пароизоляционного слоя с теплой стороны утеплителя (СП 2.04.01-2020 п. 10.6).`
+        : `Вывод по Варианту 1 (без пароизоляции): Во всех расчетных сечениях ${elementDesc} выполняется условие e_x ≤ E_x — конденсация водяного пара без пароизоляции отсутствует. Ниже приведен повторный расчет с учетом добавленного слоя пароизоляции (Вариант 2).`;
+    } else if (variantMode === 'with_vb') {
+      conclusionText = hasCond
+        ? `Вывод по Варианту 2 (с пароизоляцией): При выбранных параметрах пароизоляции в толще ${elementDesc} сохраняется зона возможной конденсации (e_x ≥ E_x) — рекомендуется увеличить сопротивление паропроницанию R_п или проверить расположение пароизоляции.`
+        : `Вывод по Варианту 2 (с пароизоляцией): При наличии расчетного слоя пароизоляции во всех сечениях ${elementDesc} выполняется условие e_x ≤ E_x — образование конденсата полностью исключено.`;
+    } else {
+      conclusionText = !hasCond && isProtected
+        ? hasVbPt
+          ? `Вывод: При наличии расчетного слоя пароизоляции во всех сечениях ${elementDesc} выполняется условие e_x ≤ E_x — образование конденсата полностью исключено.`
+          : `Вывод: Во всех расчетных сечениях ${elementDesc} выполняется условие e_x ≤ E_x — конденсация водяного пара в толще конструкции отсутствует, устройство дополнительной пароизоляции не требуется.`
+        : `Вывод: В толще ${elementDesc} возникает зона возможной конденсации (e_x ≥ E_x) — требуется устройство расчетного пароизоляционного слоя с теплой стороны утеплителя (СП 2.04.01-2020 п. 10.6).`;
+    }
+
     return [
       pTableCaption(caption),
       new Table({
@@ -393,13 +441,7 @@ export async function buildCourseworkWordDocument(
           }),
         ],
       }),
-      pText(
-        isProtected
-          ? profilePts.some((pt) => pt.isVaporBarrier)
-            ? `Вывод по Варианту 2 (с пароизоляцией): При наличии расчетного слоя пароизоляции во всех сечениях ${elementDesc} выполняется условие e_x < E_x — образование конденсата полностью исключено.`
-            : `Вывод: Во всех расчетных сечениях ${elementDesc} выполняется условие e_x < E_x — конденсация водяного пара в толще конструкции отсутствует, устройство дополнительной пароизоляции не требуется.`
-          : `Вывод по Варианту 1 (без пароизоляции): В толще ${elementDesc} возникает зона возможной конденсации (e_x ≥ E_x) — требуется устройство расчетного пароизоляционного слоя с теплой стороны утеплителя (СП 2.04.01-2020 п. 10.6).`
-      ),
+      pText(conclusionText),
     ];
   };
 
@@ -796,37 +838,86 @@ export async function buildCourseworkWordDocument(
       `e_x = e_в − ((e_в − e_н.от) / R_п) · (1/37 + Σ_{i=1}^x R_пi),   где E_н.от = ${fmtNum(E_n_ot, 1)} Па, e_н.от = ${fmtNum(e_n_ot, 2)} Па, R_п = ${fmtNum(wall.total_R_p, 2)} м²·ч·Па/мг`,
       '(2.8)'
     ),
-    ...makeStepByStepMoistureEquations(
-      wall.crossSectionProfile,
-      internalConditions.t_v,
-      climate.t_heating_period,
-      wall.R_total,
-      internalConditions.e_v,
-      e_n_ot,
-      wall.total_R_p,
-      '2'
-    ),
-    ...(hasWallCondensation && wall.unprotectedVariant
-      ? [
-          ...makeProfileWordTable(
-            'Таблица 2.2а – Распределение температуры и парциального давления водяного пара в наружной стене БЕЗ ПАРОИЗОЛЯЦИИ (Вариант 1)',
-            wall.unprotectedVariant.crossSectionProfile,
-            false,
-            'наружной стены'
+    ...(showWallDual
+      ? (() => {
+          const wallNoVb = wall.vaporBarrier && noVbCalc ? noVbCalc.wall : wall.unprotectedVariant!;
+          const wallNoVbR = 'R_total' in wallNoVb ? wallNoVb.R_total : wall.R_total;
+          const wallNoVbRp = wallNoVb.total_R_p;
+          const wallWithVb = wall.vaporBarrier ? wall : (wall.protectedVariant ?? wall);
+          const wallWithVbR = 'R_total' in wallWithVb ? wallWithVb.R_total : wall.R_total;
+          const wallWithVbRp = wallWithVb.total_R_p;
+          const vbDesc = wall.vaporBarrier
+            ? `${wall.vaporBarrier.name} (δ = ${fmtTrim(wall.vaporBarrier.thicknessMm, 2)} мм, R_п = ${fmtTrim(wall.vaporBarrier.R_p, 3)} м²·ч·Па/мг; ${wall.vaporBarrier.placementLabel})`
+            : wall.protectedVariant?.vaporBarrier
+            ? `${wall.protectedVariant.vaporBarrier.name} (δ = ${fmtTrim(wall.protectedVariant.vaporBarrier.thicknessMm, 2)} мм, R_п = ${fmtTrim(wall.protectedVariant.vaporBarrier.R_p, 3)} м²·ч·Па/мг)`
+            : 'расчётный слой пароизоляции';
+          return [
+            pHeading('2.2.1. Вариант 1 — Расчет влажностного режима наружной стены БЕЗ пароизоляции', 3),
+            ...pFormula(
+              `R_0^(без ПИ) = ${fmtNum(wallNoVbR, 2)} м²·°C/Вт;   R_п^(без ПИ) = 1/37 + ΣR_пi + 1/77 = ${fmtNum(wallNoVbRp, 2)} м²·ч·Па/мг`,
+              '(2.8а)'
+            ),
+            ...makeStepByStepMoistureEquations(
+              wallNoVb.crossSectionProfile,
+              internalConditions.t_v,
+              climate.t_heating_period,
+              wallNoVbR,
+              internalConditions.e_v,
+              e_n_ot,
+              wallNoVbRp,
+              '2а'
+            ),
+            ...makeProfileWordTable(
+              'Таблица 2.2а – Распределение температуры и парциального давления водяного пара в наружной стене БЕЗ ПАРОИЗОЛЯЦИИ (Вариант 1)',
+              wallNoVb.crossSectionProfile,
+              false,
+              'наружной стены',
+              'without_vb'
+            ),
+            pHeading('2.2.2. Вариант 2 — Повторный расчет влажностного режима наружной стены С пароизоляцией', 3),
+            pText(`Принятая пароизоляция: ${vbDesc}.`),
+            ...pFormula(
+              `R_0^(с ПИ) = ${fmtNum(wallWithVbR, 2)} м²·°C/Вт;   R_п^(с ПИ) = 1/37 + ΣR_пi + 1/77 = ${fmtNum(wallWithVbRp, 2)} м²·ч·Па/мг`,
+              '(2.8б)'
+            ),
+            ...makeStepByStepMoistureEquations(
+              wallWithVb.crossSectionProfile,
+              internalConditions.t_v,
+              climate.t_heating_period,
+              wallWithVbR,
+              internalConditions.e_v,
+              e_n_ot,
+              wallWithVbRp,
+              '2'
+            ),
+            ...makeProfileWordTable(
+              'Таблица 2.2б – Распределение температуры и парциального давления водяного пара в наружной стене С ПАРОИЗОЛЯЦИЕЙ (Вариант 2)',
+              wallWithVb.crossSectionProfile,
+              true,
+              'наружной стены',
+              'with_vb'
+            ),
+          ];
+        })()
+      : [
+          ...makeStepByStepMoistureEquations(
+            wall.crossSectionProfile,
+            internalConditions.t_v,
+            climate.t_heating_period,
+            wall.R_total,
+            internalConditions.e_v,
+            e_n_ot,
+            wall.total_R_p,
+            '2'
           ),
           ...makeProfileWordTable(
-            'Таблица 2.2б – Распределение температуры и парциального давления водяного пара в наружной стене С ПАРОИЗОЛЯЦИЕЙ (Вариант 2)',
-            (wall.protectedVariant ?? wall).crossSectionProfile,
-            true,
-            'наружной стены'
+            'Таблица 2.2 – Распределение температуры и парциального давления водяного пара в наружной стене',
+            wall.crossSectionProfile,
+            !wall.condensationRisk,
+            'наружной стены',
+            'single'
           ),
-        ]
-      : makeProfileWordTable(
-          'Таблица 2.2 – Распределение температуры и парциального давления водяного пара в наружной стене',
-          wall.crossSectionProfile,
-          true,
-          'наружной стены'
-        )),
+        ]),
     ...(await makeDrawingBlocks(
       generateMoistureRegimeGraphSvg(calc, 'wall'),
       `Рисунок 2.2 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению наружной стены ${wall.construction.id}`,
@@ -938,37 +1029,90 @@ export async function buildCourseworkWordDocument(
       `R_п = ${fmtNum(roof.total_R_p, 2)} м²·ч·Па/мг (${roof.hollowCore.airGapMuMode === 'mu_1' ? 'μ_возд = 1 мг/(м·ч·Па)' : 'R_п.возд = 0 по СП 2.04.01-2020'})`,
       '(3.4)'
     ),
-    ...makeStepByStepMoistureEquations(
-      roofVoidProfile,
-      internalConditions.t_v,
-      climate.t_heating_period,
-      roofVoidR,
-      internalConditions.e_v,
-      e_n_ot,
-      roof.total_R_p,
-      '3'
-    ),
-    ...(hasRoofCondensation && roof.unprotectedVoidSection
-      ? [
-          ...makeProfileWordTable(
-            'Таблица 3.2а – Распределение температуры и парциального давления водяного пара в покрытии БЕЗ ПАРОИЗОЛЯЦИИ (Вариант 1, сечение по пустоте)',
-            roof.unprotectedVoidSection.crossSectionProfile,
-            false,
-            'покрытия'
+    ...(showRoofDual
+      ? (() => {
+          const roofNoVbSec =
+            roof.vaporBarrier && noVbCalc ? noVbCalc.roof.voidSection : roof.unprotectedVoidSection!;
+          const roofNoVbR = roofNoVbSec.R_total_section;
+          const roofNoVbRp =
+            roof.vaporBarrier && noVbCalc
+              ? noVbCalc.roof.total_R_p
+              : roof.unprotectedVoidSection!.total_Rp ?? roof.total_R_p;
+          const roofWithVbSec = roof.vaporBarrier ? roof.voidSection : (roof.protectedVoidSection ?? roof.voidSection);
+          const roofWithVbR = roofWithVbSec.R_total_section;
+          const roofWithVbRp = roof.vaporBarrier
+            ? roof.total_R_p
+            : roof.protectedVoidSection?.total_Rp ?? roof.total_R_p;
+          const roofVbDesc = roof.vaporBarrier
+            ? `${roof.vaporBarrier.name} (δ = ${fmtTrim(roof.vaporBarrier.thicknessMm, 2)} мм, R_п = ${fmtTrim(roof.vaporBarrier.R_p, 3)} м²·ч·Па/мг; ${roof.vaporBarrier.placementLabel})`
+            : 'расчётный слой пароизоляции';
+          return [
+            pHeading('3.2.1. Вариант 1 — Расчет влажностного режима покрытия БЕЗ пароизоляции (сечение по пустоте)', 3),
+            ...pFormula(
+              `R_0^ф (без ПИ) = ${fmtNum(roofNoVbR, 2)} м²·°C/Вт;   R_п^(без ПИ) = ${fmtNum(roofNoVbRp, 2)} м²·ч·Па/мг`,
+              '(3.4а)'
+            ),
+            ...makeStepByStepMoistureEquations(
+              roofNoVbSec.crossSectionProfile,
+              internalConditions.t_v,
+              climate.t_heating_period,
+              roofNoVbR,
+              internalConditions.e_v,
+              e_n_ot,
+              roofNoVbRp,
+              '3а'
+            ),
+            ...makeProfileWordTable(
+              'Таблица 3.2а – Распределение температуры и парциального давления водяного пара в покрытии БЕЗ ПАРОИЗОЛЯЦИИ (Вариант 1, сечение по пустоте)',
+              roofNoVbSec.crossSectionProfile,
+              false,
+              'покрытия',
+              'without_vb'
+            ),
+            pHeading('3.2.2. Вариант 2 — Повторный расчет влажностного режима покрытия С пароизоляцией (сечение по пустоте)', 3),
+            pText(`Принятая пароизоляция: ${roofVbDesc}.`),
+            ...pFormula(
+              `R_0^ф (с ПИ) = ${fmtNum(roofWithVbR, 2)} м²·°C/Вт;   R_п^(с ПИ) = ${fmtNum(roofWithVbRp, 2)} м²·ч·Па/мг`,
+              '(3.4б)'
+            ),
+            ...makeStepByStepMoistureEquations(
+              roofWithVbSec.crossSectionProfile,
+              internalConditions.t_v,
+              climate.t_heating_period,
+              roofWithVbR,
+              internalConditions.e_v,
+              e_n_ot,
+              roofWithVbRp,
+              '3'
+            ),
+            ...makeProfileWordTable(
+              'Таблица 3.2б – Распределение температуры и парциального давления водяного пара в покрытии С ПАРОИЗОЛЯЦИЕЙ (Вариант 2, сечение по пустоте)',
+              roofWithVbSec.crossSectionProfile,
+              true,
+              'покрытия',
+              'with_vb'
+            ),
+          ];
+        })()
+      : [
+          ...makeStepByStepMoistureEquations(
+            roofVoidProfile,
+            internalConditions.t_v,
+            climate.t_heating_period,
+            roofVoidR,
+            internalConditions.e_v,
+            e_n_ot,
+            roof.total_R_p,
+            '3'
           ),
           ...makeProfileWordTable(
-            'Таблица 3.2б – Распределение температуры и парциального давления водяного пара в покрытии С ПАРОИЗОЛЯЦИЕЙ (Вариант 2, сечение по пустоте)',
-            (roof.protectedVoidSection ?? roof.voidSection).crossSectionProfile,
-            true,
-            'покрытия'
+            'Таблица 3.2 – Распределение температуры и парциального давления водяного пара в покрытии (сечение по пустоте)',
+            roofVoidProfile,
+            !roof.voidSection.condensationRisk,
+            'покрытия',
+            'single'
           ),
-        ]
-      : makeProfileWordTable(
-          'Таблица 3.2 – Распределение температуры и парциального давления водяного пара в покрытии (сечение по пустоте)',
-          roofVoidProfile,
-          true,
-          'покрытия'
-        )),
+        ]),
     ...(await makeDrawingBlocks(
       generateMoistureRegimeGraphSvg(calc, 'roof'),
       `Рисунок 3.2 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению покрытия ${roof.construction.id} (сечение по пустоте)`,
@@ -989,7 +1133,11 @@ export async function buildCourseworkWordDocument(
   children.push(
     pHeading(`4. ТЕПЛОВОЙ БАЛАНС И ВЛАЖНОСТНЫЙ РЕЖИМ ТЕХНИЧЕСКОГО ПОДПОЛЬЯ (${basement.construction.id})`, 1),
     pText(
-      `Перекрытие над техническим подпольем ${basement.construction.id} (${basement.construction.name}, условия эксплуатации «${internalConditions.basementExploitationConditions}» по Примечанию к табл. 5.2 СП 2.04.01-2020) рассчитывается с коэффициентами теплоотдачи α_в.п = ${fmtTrim(basement.alpha_v, 1)} Вт/(м²·°C) и α_п = ${fmtTrim(basement.alpha_n, 1)} Вт/(м²·°C) (${basement.alpha_n_label}, а не 23, т.к. снизу — воздух техподполья). Тепловой баланс выполнен по СП 2.04.01-2020 (Приложение К.1): приведенный прямоугольник плана ${fmtNum(tb.longSide, 1)} × ${fmtNum(tb.shortSide, 2)} м (F_пер = ${fmtNum(tb.floorArea, 1)} м²), 4 зоны пола по грунту (начало 1-й зоны по стене: ${tb.zone1WallHeightLabel}, h_1.ст = ${fmtNum(tb.zone1WallHeight, 2)} м → w_1 = ${fmtNum(tb.zones[0]?.floorStripWidth ?? 0, 2)} м), наружные стены цоколя (h_цок.ср = ${fmtNum(tb.h_plinth_avg, 2)} м, F_цок = ${fmtNum(tb.area_plinth, 2)} м², R_цок = ${fmtNum(tb.R_plinth, 2)} м²·°C/Вт, α_в.цок = ${fmtTrim(basement.alpha_v_plinth, 1)}, α_н.цок = ${fmtTrim(basement.alpha_n_plinth, 1)}) и цилиндрические инженерные сети подвала (СО, ГВС, ТС).`
+      `Перекрытие над техническим подпольем ${basement.construction.id} (${basement.construction.name}, условия эксплуатации «${internalConditions.basementExploitationConditions}» по Примечанию к табл. 5.2 СП 2.04.01-2020) рассчитывается с коэффициентами теплоотдачи α_в.п = ${fmtTrim(basement.alpha_v, 1)} Вт/(м²·°C) и α_п = ${fmtTrim(basement.alpha_n, 1)} Вт/(м²·°C) (${basement.alpha_n_label}, а не 23, т.к. снизу — воздух техподполья). Тепловой баланс выполнен по СП 2.04.01-2020 (Приложение К.1): приведенный прямоугольник плана ${fmtNum(tb.longSide, 1)} × ${fmtNum(tb.shortSide, 2)} м (F_пер = ${fmtNum(tb.floorArea, 1)} м²), 4 зоны пола по грунту (начало 1-й зоны по стене: ${tb.zone1WallHeightLabel}, h_1.ст = ${fmtNum(tb.zone1WallHeight, 2)} м → w_1 = ${fmtNum(tb.zones[0]?.floorStripWidth ?? 0, 2)} м), наружные стены цоколя (h_цок.ср = ${fmtNum(tb.h_plinth_avg, 2)} м, F_цок = ${fmtNum(tb.area_plinth, 2)} м², R_цок = ${fmtNum(tb.R_plinth, 2)} м²·°C/Вт, α_в.цок = ${fmtTrim(basement.alpha_v_plinth, 1)}, α_н.цок = ${fmtTrim(basement.alpha_n_plinth, 1)}) и цилиндрические инженерные сети подвала (СО, ГВС, ТС).${
+        basement.vaporBarrier
+          ? ` В конструкции ПТП предусмотрена пароизоляция: ${basement.vaporBarrier.name} (δ = ${fmtTrim(basement.vaporBarrier.thicknessMm, 2)} мм, R_п = ${fmtTrim(basement.vaporBarrier.R_p, 3)} м²·ч·Па/мг; расположение: ${basement.vaporBarrier.placementLabel}).`
+          : ''
+      }`
     ),
     ...(await makeDrawingBlocks(
       generateBasementSlabDrawingSvg(calc),
@@ -1229,22 +1377,79 @@ export async function buildCourseworkWordDocument(
       `e_x = e_в − [(e_в − e_п) / R_п.ПТП] · (1/37 + ΣR_пi),   где e_п = (${basement.crawlSpaceRH}/100) · ${fmtNum(basement.E_p, 1)} = ${fmtNum(basement.e_p, 2)} Па`,
       '(4.11)'
     ),
-    ...makeStepByStepMoistureEquations(
-      basement.crossSectionProfile,
-      internalConditions.t_v,
-      basement.crawlSpaceTemp_t_p,
-      basement.R_ptp,
-      internalConditions.e_v,
-      basement.e_p,
-      basement.total_R_p,
-      '4'
-    ),
-    ...makeProfileWordTable(
-      `Таблица 4.4 – Распределение температуры и парциального давления водяного пара в перекрытии над техподпольем (${basement.construction.id})`,
-      basement.crossSectionProfile,
-      !basement.crossSectionProfile.slice(1, -1).some((p) => p.delta_margin < 0),
-      'перекрытия над техподпольем'
-    ),
+    ...(showBasementDual && noVbCalc
+      ? (() => {
+          const baseNoVb = noVbCalc.basement;
+          const baseVb = basement.vaporBarrier!;
+          return [
+            pHeading('4.3.1. Вариант 1 — Расчет влажностного режима ПТП БЕЗ пароизоляции', 3),
+            ...pFormula(
+              `R_ПТП^(без ПИ) = ${fmtNum(baseNoVb.R_ptp, 2)} м²·°C/Вт;   t_п^(без ПИ) = ${fmtNum(baseNoVb.crawlSpaceTemp_t_p, 2)} °C;   R_п.ПТП^(без ПИ) = ${fmtNum(baseNoVb.total_R_p, 2)} м²·ч·Па/мг;   e_п = ${fmtNum(baseNoVb.e_p, 2)} Па`,
+              '(4.11а)'
+            ),
+            ...makeStepByStepMoistureEquations(
+              baseNoVb.crossSectionProfile,
+              internalConditions.t_v,
+              baseNoVb.crawlSpaceTemp_t_p,
+              baseNoVb.R_ptp,
+              internalConditions.e_v,
+              baseNoVb.e_p,
+              baseNoVb.total_R_p,
+              '4а'
+            ),
+            ...makeProfileWordTable(
+              `Таблица 4.4а – Распределение температуры и парциального давления водяного пара в перекрытии ПТП (${basement.construction.id}) БЕЗ ПАРОИЗОЛЯЦИИ (Вариант 1)`,
+              baseNoVb.crossSectionProfile,
+              false,
+              'перекрытия над техподпольем',
+              'without_vb'
+            ),
+            pHeading('4.3.2. Вариант 2 — Повторный расчет влажностного режима ПТП С пароизоляцией', 3),
+            pText(
+              `Принятая пароизоляция: ${baseVb.name} (δ = ${fmtTrim(baseVb.thicknessMm, 2)} мм, R_п = ${fmtTrim(baseVb.R_p, 3)} м²·ч·Па/мг; расположение: ${baseVb.placementLabel}).`
+            ),
+            ...pFormula(
+              `R_ПТП^(с ПИ) = ${fmtNum(basement.R_ptp, 2)} м²·°C/Вт;   t_п^(с ПИ) = ${fmtNum(basement.crawlSpaceTemp_t_p, 2)} °C;   R_п.ПТП^(с ПИ) = ${fmtNum(basement.total_R_p, 2)} м²·ч·Па/мг;   e_п = ${fmtNum(basement.e_p, 2)} Па`,
+              '(4.11б)'
+            ),
+            ...makeStepByStepMoistureEquations(
+              basement.crossSectionProfile,
+              internalConditions.t_v,
+              basement.crawlSpaceTemp_t_p,
+              basement.R_ptp,
+              internalConditions.e_v,
+              basement.e_p,
+              basement.total_R_p,
+              '4'
+            ),
+            ...makeProfileWordTable(
+              `Таблица 4.4б – Распределение температуры и парциального давления водяного пара в перекрытии ПТП (${basement.construction.id}) С ПАРОИЗОЛЯЦИЕЙ (Вариант 2)`,
+              basement.crossSectionProfile,
+              true,
+              'перекрытия над техподпольем',
+              'with_vb'
+            ),
+          ];
+        })()
+      : [
+          ...makeStepByStepMoistureEquations(
+            basement.crossSectionProfile,
+            internalConditions.t_v,
+            basement.crawlSpaceTemp_t_p,
+            basement.R_ptp,
+            internalConditions.e_v,
+            basement.e_p,
+            basement.total_R_p,
+            '4'
+          ),
+          ...makeProfileWordTable(
+            `Таблица 4.4 – Распределение температуры и парциального давления водяного пара в перекрытии над техподпольем (${basement.construction.id})`,
+            basement.crossSectionProfile,
+            !basement.crossSectionProfile.slice(1, -1).some((p) => p.delta_margin < 0),
+            'перекрытия над техподпольем',
+            'single'
+          ),
+        ]),
     ...(await makeDrawingBlocks(
       generateMoistureRegimeGraphSvg(calc, 'basement'),
       `Рисунок 4.3 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению перекрытия ПТП (${basement.construction.id})`,

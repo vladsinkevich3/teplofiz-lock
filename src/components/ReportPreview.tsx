@@ -5,11 +5,12 @@
  * Подробные пошаговые вычисления и точная структура таблиц приведены к эталонному примеру БНТУ 2026
  */
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   FullCourseworkCalculation,
   CalculatedLayer,
   CrossSectionTemperaturePoint,
+  calculateCoursework,
 } from '../logic/calculations';
 import { BUILDING_TYPES } from '../data/buildingTypes';
 import { WINDOW_AIR_PERMEABILITY_CLASSES } from '../data/normative';
@@ -22,7 +23,7 @@ import {
   generateBuildingAirflowDrawingSvg,
   generateMoistureRegimeGraphSvg,
 } from '../utils/shibekoDrawings';
-import { Printer, Download, FileText, FileSpreadsheet, Lock } from 'lucide-react';
+import { Printer, Download, FileText, FileSpreadsheet, Lock, CheckCircle2 } from 'lucide-react';
 
 interface ReportPreviewProps {
   calc: FullCourseworkCalculation;
@@ -30,6 +31,7 @@ interface ReportPreviewProps {
   onExportPdf: () => void;
   onExportWord?: () => void;
   onExportExcel?: () => void;
+  isWordLicensed?: boolean;
 }
 
 const ReportFigure: React.FC<{ svg: string; caption: string; testId?: string }> = ({
@@ -173,8 +175,25 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
   onExportPdf,
   onExportWord,
   onExportExcel,
+  isWordLicensed = false,
 }) => {
   const { wall, roof, basement, window: win, climate, internalConditions, cipher } = calc;
+
+  // Сопутствующий расчёт БЕЗ пароизоляции — формируется, если хотя бы в одной конструкции добавлена пароизоляция
+  const noVbCalc = useMemo<FullCourseworkCalculation | null>(() => {
+    if (!wall.vaporBarrier && !roof.vaporBarrier && !basement.vaporBarrier) {
+      return null;
+    }
+    return calculateCoursework({
+      ...cipher,
+      overrides: {
+        ...cipher.overrides,
+        wallVaporBarrier: { materialId: 'none' },
+        roofVaporBarrier: { materialId: 'none' },
+        basementVaporBarrier: { materialId: 'none' },
+      },
+    });
+  }, [cipher, wall.vaporBarrier, roof.vaporBarrier, basement.vaporBarrier]);
 
   const bTypeDef = BUILDING_TYPES[internalConditions.buildingTypeId] || BUILDING_TYPES.administrative;
   const rNormWall = cipher.overrides?.R_norm_wall ?? bTypeDef.R_norm_wall;
@@ -324,13 +343,57 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
     roof.protectedVoidSection
   );
 
+  const showWallDual = Boolean(wall.vaporBarrier) || (hasWallCondensation && Boolean(wall.unprotectedVariant));
+  const showRoofDual = Boolean(roof.vaporBarrier) || (hasRoofCondensation && Boolean(roof.unprotectedVoidSection));
+  const showBasementDual = Boolean(basement.vaporBarrier && noVbCalc);
+
+  const buildRpSumExpr = (
+    layers: CalculatedLayer[],
+    roofSlabInfo?: typeof roof.hollowCore
+  ): string =>
+    layers
+      .map((l) =>
+        l.isVaporBarrier
+          ? `${fmtTrim(l.R_p, 3)} (Rп.пи)`
+          : roofSlabInfo && l.name.toLowerCase().includes('плита')
+          ? `2·${fmtTrim((roofSlabInfo.height - roofSlabInfo.voidDiameter) / 2000, 3)}/${fmtTrim(l.mu, 4)} + ${
+              roofSlabInfo.airGapMuMode === 'mu_1'
+                ? `${fmtTrim(roofSlabInfo.voidDiameter / 1000, 3)}/1`
+                : '0 (возд.)'
+            }`
+          : l.mu > 0
+          ? `${fmtTrim(l.thickness, 4)}/${fmtTrim(l.mu, 4)}`
+          : '0'
+      )
+      .join(' + ');
+
   const renderHtmlMoistureTable = (
     caption: string,
     profilePts: CrossSectionTemperaturePoint[],
     isProtected: boolean,
-    elementDesc: string
+    elementDesc: string,
+    variantMode: 'single' | 'without_vb' | 'with_vb' = 'single'
   ) => {
     const pts = profilePts.slice(1, profilePts.length - 1);
+    const hasCond = pts.some((p) => p.delta_margin < 0);
+    const hasVbPt = profilePts.some((pt) => pt.isVaporBarrier);
+    let conclusionText: string;
+    if (variantMode === 'without_vb') {
+      conclusionText = hasCond
+        ? `Вывод по Варианту 1 (без пароизоляции): В толще ${elementDesc} (в утеплителе) возникает зона возможной конденсации (eₓ ≥ Eₓ) — требуется обязательное применение пароизоляционного слоя с теплой стороны утеплителя (СП 2.04.01-2020 п. 10.6).`
+        : `Вывод по Варианту 1 (без пароизоляции): Во всех расчетных сечениях ${elementDesc} выполняется условие eₓ ≤ Eₓ — конденсация водяного пара без пароизоляции отсутствует. Ниже приведен повторный расчет с учетом добавленного слоя пароизоляции (Вариант 2).`;
+    } else if (variantMode === 'with_vb') {
+      conclusionText = hasCond
+        ? `Вывод по Варианту 2 (с пароизоляцией): При выбранных параметрах пароизоляции в толще ${elementDesc} сохраняется зона возможной конденсации (eₓ ≥ Eₓ) — рекомендуется увеличить сопротивление паропроницанию Rп или проверить расположение пароизоляционного слоя.`
+        : `Вывод по Варианту 2 (с пароизоляцией): При устройстве расчетного слоя пароизоляции во всех сечениях ${elementDesc} выполняется условие eₓ ≤ Eₓ — образование конденсата полностью исключено.`;
+    } else {
+      conclusionText = !hasCond && isProtected
+        ? hasVbPt
+          ? `Вывод: При устройстве расчетного слоя пароизоляции во всех сечениях ${elementDesc} выполняется условие eₓ ≤ Eₓ — образование конденсата полностью исключено.`
+          : `Вывод: Во всех расчетных сечениях ${elementDesc} выполняется условие eₓ ≤ Eₓ — конденсация водяного пара в толще конструкции отсутствует, устройство дополнительной пароизоляции не требуется.`
+        : `Вывод: В толще ${elementDesc} возникает зона возможной конденсации (eₓ ≥ Eₓ) — требуется применение пароизоляционного слоя с теплой стороны утеплителя (СП 2.04.01-2020 п. 10.6).`;
+    }
+
     return (
       <div className="space-y-2 pt-2">
         <p className="text-xs font-bold">{caption}</p>
@@ -382,13 +445,7 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
             })}
           </tbody>
         </table>
-        <p className="text-xs indent-6 text-justify">
-          {isProtected
-            ? profilePts.some((pt) => pt.isVaporBarrier)
-              ? `Вывод по Варианту 2 (с пароизоляцией): При устройстве расчетного слоя пароизоляции во всех сечениях ${elementDesc} выполняется условие eₓ < Eₓ — образование конденсата полностью исключено.`
-              : `Вывод: Во всех расчетных сечениях ${elementDesc} выполняется условие eₓ < Eₓ — конденсация водяного пара в толще конструкции отсутствует, устройство дополнительной пароизоляции не требуется.`
-            : `Вывод по Варианту 1 (без пароизоляции): В толще ${elementDesc} (в утеплителе) возникает зона возможной конденсации (eₓ ≥ Eₓ) — требуется обязательное применение пароизоляционного слоя с теплой стороны утеплителя (СП 2.04.01-2020 п. 10.6).`}
-        </p>
+        <p className="text-xs indent-6 text-justify">{conclusionText}</p>
       </div>
     );
   };
@@ -419,11 +476,20 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
           {onExportWord && (
             <button
               onClick={onExportWord}
+              title={
+                isWordLicensed
+                  ? 'Оба ключа активны — скачивание Word (.docx) открыто'
+                  : 'Для скачивания Word (.docx) активируйте оба ключа: Шифр и Подвал'
+              }
               className="px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white transition flex items-center space-x-1.5 cursor-pointer"
             >
               <FileText className="w-3.5 h-3.5" />
               <span>Скачать Word (.docx)</span>
-              <Lock className="w-3 h-3 opacity-80" />
+              {isWordLicensed ? (
+                <CheckCircle2 className="w-3 h-3 text-emerald-300" />
+              ) : (
+                <Lock className="w-3 h-3 opacity-80" />
+              )}
             </button>
           )}
           <button
@@ -771,61 +837,134 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
           </FormulaRow>
 
           <h3 className="text-sm font-bold pt-1">2.3 Проверка влажностного режима наружной стены (метод К. Ф. Фокина)</h3>
-          <p className="text-xs font-semibold">2.3.1 Определение температур по сечениям стены за отопительный период (t<sub>н.от</sub> = {fmtNum(climate.t_heating_period, 1)} °C):</p>
           <FormulaRow num="2.6">
             t<sub>x</sub> = t<sub>в</sub> − [(t<sub>в</sub> − t<sub>н.от</sub>) / R<sub>0</sub>] · (1/α<sub>в</sub> + Σδ<sub>i</sub>/λ<sub>i</sub>)
           </FormulaRow>
-          <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
-            {wallSectionLines.map((ln) => (
-              <li key={`wt-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
-                t<sub>{ln.num}</sub> ({ln.label}) = {fmtTrim(internalConditions.t_v, 1)} − [({fmtTrim(internalConditions.t_v, 1)} − ({fmtTrim(climate.t_heating_period, 1)}))/{fmtNum(wall.R_total, 2)}] · ({ln.rExpr}) = <b>{fmtNum(ln.tHeat, tempDec)} °C</b> → E<sub>{ln.num}</sub> = <b>{fmtNum(ln.E_val, 1)} Па</b>
-              </li>
-            ))}
-          </ul>
-
-          <p className="text-xs font-semibold pt-1">2.3.2 Определение парциальных давлений водяного пара e<sub>x</sub> по сечениям стены:</p>
           <FormulaRow num="2.7">
-            e<sub>в</sub> = (φ<sub>в</sub> / 100) · E<sub>в</sub> = ({internalConditions.phi_v} / 100) · {fmtNum(internalConditions.E_v, 1)} = <b>{fmtNum(internalConditions.e_v, 2)} Па</b>
+            e<sub>в</sub> = (φ<sub>в</sub> / 100) · E<sub>в</sub> = ({internalConditions.phi_v} / 100) · {fmtNum(internalConditions.E_v, 1)} = <b>{fmtNum(internalConditions.e_v, 2)} Па</b>;   e<sub>н</sub><sup>ср.от</sup> = ({climate.rh_heating_period} / 100) · {fmtNum(E_n_ot, 1)} = <b>{fmtNum(e_n_ot, 2)} Па</b>
           </FormulaRow>
           <FormulaRow num="2.8">
-            e<sub>н</sub><sup>ср.от</sup> = (φ<sub>н.от</sub> / 100) · E<sub>н</sub><sup>ср.от</sup> = ({climate.rh_heating_period} / 100) · {fmtNum(E_n_ot, 1)} = <b>{fmtNum(e_n_ot, 2)} Па</b>
-          </FormulaRow>
-          <FormulaRow num="2.9">
-            R<sub>п</sub> = 1/37 + ΣR<sub>п.i</sub> + 1/77 = 0,027 + {wallRpExpr} + 0,013 = <b>{fmtNum(wall.total_R_p, 2)} м²·ч·Па/мг</b>
-          </FormulaRow>
-          <FormulaRow num="2.10">
             e<sub>x</sub> = e<sub>в</sub> − [(e<sub>в</sub> − e<sub>н</sub><sup>ср.от</sup>) / R<sub>п</sub>] · (1/37 + ΣR<sub>п.i</sub>)
           </FormulaRow>
-          <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
-            {wallSectionLines.map((ln) => (
-              <li key={`we-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
-                e<sub>{ln.num}</sub> = {fmtNum(internalConditions.e_v, 2)} − [({fmtNum(internalConditions.e_v, 2)} − {fmtNum(e_n_ot, 2)}) / {fmtNum(wall.total_R_p, 2)}] · ({ln.rpExpr}) = <b>{fmtNum(ln.e_val, 2)} Па</b> ({ln.e_val < ln.E_val ? '< E' : '≥ E'})
-              </li>
-            ))}
-          </ul>
 
-          {hasWallCondensation && wall.unprotectedVariant ? (
-            <div className="space-y-4">
-              {renderHtmlMoistureTable(
-                'Таблица 2.2а – Показатели тепловлажностного режима наружной стены БЕЗ ПАРОИЗОЛЯЦИИ (Вариант 1)',
-                wall.unprotectedVariant.crossSectionProfile,
-                false,
-                'наружной стены'
-              )}
-              {renderHtmlMoistureTable(
-                'Таблица 2.2б – Показатели тепловлажностного режима наружной стены С ПАРОИЗОЛЯЦИЕЙ (Вариант 2)',
-                (wall.protectedVariant ?? wall).crossSectionProfile,
-                true,
-                'наружной стены'
-              )}
-            </div>
+          {showWallDual ? (
+            (() => {
+              const wallNoVb = wall.vaporBarrier && noVbCalc ? noVbCalc.wall : wall.unprotectedVariant!;
+              const wallNoVbR = 'R_total' in wallNoVb ? wallNoVb.R_total : wall.R_total;
+              const wallNoVbRp = wallNoVb.total_R_p;
+              const wallNoVbLayers = wallNoVb.layers;
+              const wallNoVbLines = extractProfileCalcLines(wallNoVb.crossSectionProfile, wallNoVbRp);
+
+              const wallWithVb = wall.vaporBarrier ? wall : (wall.protectedVariant ?? wall);
+              const wallWithVbR = 'R_total' in wallWithVb ? wallWithVb.R_total : wall.R_total;
+              const wallWithVbRp = wallWithVb.total_R_p;
+              const wallWithVbLayers = wallWithVb.layers;
+              const wallWithVbLines = extractProfileCalcLines(wallWithVb.crossSectionProfile, wallWithVbRp);
+              const vbDesc = wall.vaporBarrier
+                ? `${wall.vaporBarrier.name} (δ = ${fmtTrim(wall.vaporBarrier.thicknessMm, 2)} мм, Rп = ${fmtTrim(wall.vaporBarrier.R_p, 3)} м²·ч·Па/мг; ${wall.vaporBarrier.placementLabel})`
+                : wall.protectedVariant?.vaporBarrier
+                ? `${wall.protectedVariant.vaporBarrier.name} (δ = ${fmtTrim(wall.protectedVariant.vaporBarrier.thicknessMm, 2)} мм, Rп = ${fmtTrim(wall.protectedVariant.vaporBarrier.R_p, 3)} м²·ч·Па/мг)`
+                : 'расчётный слой пароизоляции';
+
+              return (
+                <div className="space-y-4">
+                  {/* ВАРИАНТ 1: БЕЗ ПАРОИЗОЛЯЦИИ */}
+                  <div className="space-y-2 border-l-2 border-amber-500 pl-3 py-1">
+                    <p className="text-xs font-bold uppercase">
+                      2.3.1 Вариант 1 — Расчет БЕЗ пароизоляции (R<sub>0</sub> = {fmtNum(wallNoVbR, 2)} м²·°С/Вт, R<sub>п</sub> = {fmtNum(wallNoVbRp, 2)} м²·ч·Па/мг):
+                    </p>
+                    <p className="text-xs font-semibold">Температуры t<sub>x</sub> и давления насыщенного пара E<sub>x</sub> (без пароизоляции, t<sub>н.от</sub> = {fmtNum(climate.t_heating_period, 1)} °C):</p>
+                    <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                      {wallNoVbLines.map((ln) => (
+                        <li key={`wt1-${ln.num}`}>
+                          t<sub>{ln.num}</sub> ({ln.label}) = {fmtTrim(internalConditions.t_v, 1)} − [({fmtTrim(internalConditions.t_v, 1)} − ({fmtTrim(climate.t_heating_period, 1)}))/{fmtNum(wallNoVbR, 2)}] · ({ln.rExpr}) = <b>{fmtNum(ln.tHeat, tempDec)} °C</b> → E<sub>{ln.num}</sub> = <b>{fmtNum(ln.E_val, 1)} Па</b>
+                        </li>
+                      ))}
+                    </ul>
+                    <FormulaRow num="2.9а">
+                      R<sub>п</sub><sup>без ПИ</sup> = 1/37 + ΣR<sub>п.i</sub> + 1/77 = 0,027 + {buildRpSumExpr(wallNoVbLayers)} + 0,013 = <b>{fmtNum(wallNoVbRp, 2)} м²·ч·Па/мг</b>
+                    </FormulaRow>
+                    <p className="text-xs font-semibold">Парциальные давления водяного пара e<sub>x</sub> (без пароизоляции):</p>
+                    <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                      {wallNoVbLines.map((ln) => (
+                        <li key={`we1-${ln.num}`}>
+                          e<sub>{ln.num}</sub> = {fmtNum(internalConditions.e_v, 2)} − [({fmtNum(internalConditions.e_v, 2)} − {fmtNum(e_n_ot, 2)}) / {fmtNum(wallNoVbRp, 2)}] · ({ln.rpExpr}) = <b>{fmtNum(ln.e_val, 2)} Па</b> ({ln.e_val < ln.E_val ? '< E' : '≥ E'})
+                        </li>
+                      ))}
+                    </ul>
+                    {renderHtmlMoistureTable(
+                      'Таблица 2.2а – Показатели тепловлажностного режима наружной стены БЕЗ ПАРОИЗОЛЯЦИИ (Вариант 1)',
+                      wallNoVb.crossSectionProfile,
+                      false,
+                      'наружной стены',
+                      'without_vb'
+                    )}
+                  </div>
+
+                  {/* ВАРИАНТ 2: С ПАРОИЗОЛЯЦИЕЙ */}
+                  <div className="space-y-2 border-l-2 border-cyan-600 pl-3 py-1">
+                    <p className="text-xs font-bold uppercase">
+                      2.3.2 Вариант 2 — Повторный расчет С пароизоляцией: {vbDesc} (R<sub>0</sub> = {fmtNum(wallWithVbR, 2)} м²·°С/Вт, R<sub>п</sub> = {fmtNum(wallWithVbRp, 2)} м²·ч·Па/мг):
+                    </p>
+                    <p className="text-xs font-semibold">Температуры t<sub>x</sub> и давления насыщенного пара E<sub>x</sub> (с пароизоляцией, t<sub>н.от</sub> = {fmtNum(climate.t_heating_period, 1)} °C):</p>
+                    <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                      {wallWithVbLines.map((ln) => (
+                        <li key={`wt2-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
+                          t<sub>{ln.num}</sub> ({ln.label}) = {fmtTrim(internalConditions.t_v, 1)} − [({fmtTrim(internalConditions.t_v, 1)} − ({fmtTrim(climate.t_heating_period, 1)}))/{fmtNum(wallWithVbR, 2)}] · ({ln.rExpr}) = <b>{fmtNum(ln.tHeat, tempDec)} °C</b> → E<sub>{ln.num}</sub> = <b>{fmtNum(ln.E_val, 1)} Па</b>
+                        </li>
+                      ))}
+                    </ul>
+                    <FormulaRow num="2.9б">
+                      R<sub>п</sub><sup>с ПИ</sup> = 1/37 + ΣR<sub>п.i</sub> + 1/77 = 0,027 + {buildRpSumExpr(wallWithVbLayers)} + 0,013 = <b>{fmtNum(wallWithVbRp, 2)} м²·ч·Па/мг</b>
+                    </FormulaRow>
+                    <p className="text-xs font-semibold">Парциальные давления водяного пара e<sub>x</sub> (с пароизоляцией):</p>
+                    <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                      {wallWithVbLines.map((ln) => (
+                        <li key={`we2-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
+                          e<sub>{ln.num}</sub> = {fmtNum(internalConditions.e_v, 2)} − [({fmtNum(internalConditions.e_v, 2)} − {fmtNum(e_n_ot, 2)}) / {fmtNum(wallWithVbRp, 2)}] · ({ln.rpExpr}) = <b>{fmtNum(ln.e_val, 2)} Па</b> ({ln.e_val < ln.E_val ? '< E' : '≥ E'})
+                        </li>
+                      ))}
+                    </ul>
+                    {renderHtmlMoistureTable(
+                      'Таблица 2.2б – Показатели тепловлажностного режима наружной стены С ПАРОИЗОЛЯЦИЕЙ (Вариант 2)',
+                      wallWithVb.crossSectionProfile,
+                      true,
+                      'наружной стены',
+                      'with_vb'
+                    )}
+                  </div>
+                </div>
+              );
+            })()
           ) : (
-            renderHtmlMoistureTable(
-              'Таблица 2.2 – Показатели тепловлажностного режима наружной стены',
-              wall.crossSectionProfile,
-              true,
-              'наружной стены'
-            )
+            <>
+              <p className="text-xs font-semibold">2.3.1 Определение температур по сечениям стены за отопительный период (t<sub>н.от</sub> = {fmtNum(climate.t_heating_period, 1)} °C):</p>
+              <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                {wallSectionLines.map((ln) => (
+                  <li key={`wt-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
+                    t<sub>{ln.num}</sub> ({ln.label}) = {fmtTrim(internalConditions.t_v, 1)} − [({fmtTrim(internalConditions.t_v, 1)} − ({fmtTrim(climate.t_heating_period, 1)}))/{fmtNum(wall.R_total, 2)}] · ({ln.rExpr}) = <b>{fmtNum(ln.tHeat, tempDec)} °C</b> → E<sub>{ln.num}</sub> = <b>{fmtNum(ln.E_val, 1)} Па</b>
+                  </li>
+                ))}
+              </ul>
+              <FormulaRow num="2.9">
+                R<sub>п</sub> = 1/37 + ΣR<sub>п.i</sub> + 1/77 = 0,027 + {wallRpExpr} + 0,013 = <b>{fmtNum(wall.total_R_p, 2)} м²·ч·Па/мг</b>
+              </FormulaRow>
+              <p className="text-xs font-semibold pt-1">2.3.2 Определение парциальных давлений водяного пара e<sub>x</sub> по сечениям стены:</p>
+              <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                {wallSectionLines.map((ln) => (
+                  <li key={`we-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
+                    e<sub>{ln.num}</sub> = {fmtNum(internalConditions.e_v, 2)} − [({fmtNum(internalConditions.e_v, 2)} − {fmtNum(e_n_ot, 2)}) / {fmtNum(wall.total_R_p, 2)}] · ({ln.rpExpr}) = <b>{fmtNum(ln.e_val, 2)} Па</b> ({ln.e_val < ln.E_val ? '< E' : '≥ E'})
+                  </li>
+                ))}
+              </ul>
+              {renderHtmlMoistureTable(
+                'Таблица 2.2 – Показатели тепловлажностного режима наружной стены',
+                wall.crossSectionProfile,
+                !wall.condensationRisk,
+                'наружной стены',
+                'single'
+              )}
+            </>
           )}
 
           <ReportFigure
@@ -918,52 +1057,134 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
 
           <h3 className="text-sm font-bold pt-1">3.3 Проверка влажностного режима {roofTitleLabel} (сечение по пустоте)</h3>
           <FormulaRow num="3.9">
-            t<sub>x</sub> = t<sub>в</sub> − [(t<sub>в</sub> − t<sub>н.от</sub>) / R<sub>0</sub><sup>ф</sup>] · (1/α<sub>в</sub> + ΣR<sub>i</sub>)
+            t<sub>x</sub> = t<sub>в</sub> − [(t<sub>в</sub> − t<sub>н.от</sub>) / R<sub>0</sub><sup>ф</sup>] · (1/α<sub>в</sub> + ΣR<sub>i</sub>);   e<sub>x</sub> = e<sub>в</sub> − [(e<sub>в</sub> − e<sub>н</sub><sup>ср.от</sup>) / R<sub>п</sub>] · (1/37 + ΣR<sub>п.i</sub>)
           </FormulaRow>
-          <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
-            {roofVoidCalcLines.map((ln) => (
-              <li key={`rt-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
-                t<sub>{ln.num}</sub> ({ln.label}) = {fmtTrim(internalConditions.t_v, 1)} − [({fmtTrim(internalConditions.t_v, 1)} − ({fmtTrim(climate.t_heating_period, 1)}))/{fmtNum(roofVoidR, 2)}] · ({ln.rExpr}) = <b>{fmtNum(ln.tHeat, tempDec)} °C</b> → E<sub>{ln.num}</sub> = <b>{fmtNum(ln.E_val, 1)} Па</b>
-              </li>
-            ))}
-          </ul>
 
-          <FormulaRow num="3.10">
-            R<sub>п</sub> = 1/37 + {roofRpExpr} + 1/77 = <b>{fmtNum(roof.total_R_p, 2)} м²·ч·Па/мг</b> ({roof.hollowCore.airGapMuMode === 'mu_1' ? 'μвозд = 1 мг/(м·ч·Па), Rп.возд = δвозд/1' : 'Rп.возд = 0 по СП 2.04.01-2020 п. 10.5'})
-          </FormulaRow>
-          <FormulaRow num="3.11">
-            e<sub>x</sub> = e<sub>в</sub> − [(e<sub>в</sub> − e<sub>н</sub><sup>ср.от</sup>) / R<sub>п</sub>] · (1/37 + ΣR<sub>п.i</sub>)
-          </FormulaRow>
-          <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
-            {roofVoidCalcLines.map((ln) => (
-              <li key={`re-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
-                e<sub>{ln.num}</sub> = {fmtNum(internalConditions.e_v, 2)} − [({fmtNum(internalConditions.e_v, 2)} − {fmtNum(e_n_ot, 2)}) / {fmtNum(roof.total_R_p, 2)}] · ({ln.rpExpr}) = <b>{fmtNum(ln.e_val, 2)} Па</b> ({ln.e_val < ln.E_val ? '< E' : '≥ E'})
-              </li>
-            ))}
-          </ul>
+          {showRoofDual ? (
+            (() => {
+              const roofNoVbSec =
+                roof.vaporBarrier && noVbCalc ? noVbCalc.roof.voidSection : roof.unprotectedVoidSection!;
+              const roofNoVbR = roofNoVbSec.R_total_section;
+              const roofNoVbRp =
+                roof.vaporBarrier && noVbCalc
+                  ? noVbCalc.roof.total_R_p
+                  : roof.unprotectedVoidSection!.total_Rp ?? roof.total_R_p;
+              const roofNoVbLayers =
+                roof.vaporBarrier && noVbCalc
+                  ? noVbCalc.roof.layers
+                  : roof.layers.filter((l) => !l.isVaporBarrier);
+              const roofNoVbLines = extractProfileCalcLines(roofNoVbSec.crossSectionProfile, roofNoVbRp);
 
-          {hasRoofCondensation && roof.unprotectedVoidSection ? (
-            <div className="space-y-4">
-              {renderHtmlMoistureTable(
-                `Таблица 3.2а – Показатели тепловлажностного режима ${roofTitleLabel} БЕЗ ПАРОИЗОЛЯЦИИ (Вариант 1, сечение по пустоте)`,
-                roof.unprotectedVoidSection.crossSectionProfile,
-                false,
-                roofTitleLabel
-              )}
-              {renderHtmlMoistureTable(
-                `Таблица 3.2б – Показатели тепловлажностного режима ${roofTitleLabel} С ПАРОИЗОЛЯЦИЕЙ (Вариант 2, сечение по пустоте)`,
-                (roof.protectedVoidSection ?? roof.voidSection).crossSectionProfile,
-                true,
-                roofTitleLabel
-              )}
-            </div>
+              const roofWithVbSec = roof.vaporBarrier ? roof.voidSection : (roof.protectedVoidSection ?? roof.voidSection);
+              const roofWithVbR = roofWithVbSec.R_total_section;
+              const roofWithVbRp = roof.vaporBarrier
+                ? roof.total_R_p
+                : roof.protectedVoidSection?.total_Rp ?? roof.total_R_p;
+              const roofWithVbLines = extractProfileCalcLines(roofWithVbSec.crossSectionProfile, roofWithVbRp);
+              const roofVbDesc = roof.vaporBarrier
+                ? `${roof.vaporBarrier.name} (δ = ${fmtTrim(roof.vaporBarrier.thicknessMm, 2)} мм, Rп = ${fmtTrim(roof.vaporBarrier.R_p, 3)} м²·ч·Па/мг; ${roof.vaporBarrier.placementLabel})`
+                : 'расчётный слой пароизоляции';
+
+              return (
+                <div className="space-y-4">
+                  {/* ВАРИАНТ 1: БЕЗ ПАРОИЗОЛЯЦИИ */}
+                  <div className="space-y-2 border-l-2 border-amber-500 pl-3 py-1">
+                    <p className="text-xs font-bold uppercase">
+                      3.3.1 Вариант 1 — Расчет БЕЗ пароизоляции (сечение по пустоте, R<sub>0</sub><sup>ф</sup> = {fmtNum(roofNoVbR, 2)} м²·°С/Вт, R<sub>п</sub> = {fmtNum(roofNoVbRp, 2)} м²·ч·Па/мг):
+                    </p>
+                    <p className="text-xs font-semibold">Температуры t<sub>x</sub> и давления насыщенного пара E<sub>x</sub> (без пароизоляции):</p>
+                    <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                      {roofNoVbLines.map((ln) => (
+                        <li key={`rt1-${ln.num}`}>
+                          t<sub>{ln.num}</sub> ({ln.label}) = {fmtTrim(internalConditions.t_v, 1)} − [({fmtTrim(internalConditions.t_v, 1)} − ({fmtTrim(climate.t_heating_period, 1)}))/{fmtNum(roofNoVbR, 2)}] · ({ln.rExpr}) = <b>{fmtNum(ln.tHeat, tempDec)} °C</b> → E<sub>{ln.num}</sub> = <b>{fmtNum(ln.E_val, 1)} Па</b>
+                        </li>
+                      ))}
+                    </ul>
+                    <FormulaRow num="3.10а">
+                      R<sub>п</sub><sup>без ПИ</sup> = 1/37 + {buildRpSumExpr(roofNoVbLayers, roof.hollowCore)} + 1/77 = <b>{fmtNum(roofNoVbRp, 2)} м²·ч·Па/мг</b>
+                    </FormulaRow>
+                    <p className="text-xs font-semibold">Парциальные давления водяного пара e<sub>x</sub> (без пароизоляции):</p>
+                    <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                      {roofNoVbLines.map((ln) => (
+                        <li key={`re1-${ln.num}`}>
+                          e<sub>{ln.num}</sub> = {fmtNum(internalConditions.e_v, 2)} − [({fmtNum(internalConditions.e_v, 2)} − {fmtNum(e_n_ot, 2)}) / {fmtNum(roofNoVbRp, 2)}] · ({ln.rpExpr}) = <b>{fmtNum(ln.e_val, 2)} Па</b> ({ln.e_val < ln.E_val ? '< E' : '≥ E'})
+                        </li>
+                      ))}
+                    </ul>
+                    {renderHtmlMoistureTable(
+                      `Таблица 3.2а – Показатели тепловлажностного режима ${roofTitleLabel} БЕЗ ПАРОИЗОЛЯЦИИ (Вариант 1, сечение по пустоте)`,
+                      roofNoVbSec.crossSectionProfile,
+                      false,
+                      roofTitleLabel,
+                      'without_vb'
+                    )}
+                  </div>
+
+                  {/* ВАРИАНТ 2: С ПАРОИЗОЛЯЦИЕЙ */}
+                  <div className="space-y-2 border-l-2 border-cyan-600 pl-3 py-1">
+                    <p className="text-xs font-bold uppercase">
+                      3.3.2 Вариант 2 — Повторный расчет С пароизоляцией: {roofVbDesc} (R<sub>0</sub><sup>ф</sup> = {fmtNum(roofWithVbR, 2)} м²·°С/Вт, R<sub>п</sub> = {fmtNum(roofWithVbRp, 2)} м²·ч·Па/мг):
+                    </p>
+                    <p className="text-xs font-semibold">Температуры t<sub>x</sub> и давления насыщенного пара E<sub>x</sub> (с пароизоляцией):</p>
+                    <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                      {roofWithVbLines.map((ln) => (
+                        <li key={`rt2-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
+                          t<sub>{ln.num}</sub> ({ln.label}) = {fmtTrim(internalConditions.t_v, 1)} − [({fmtTrim(internalConditions.t_v, 1)} − ({fmtTrim(climate.t_heating_period, 1)}))/{fmtNum(roofWithVbR, 2)}] · ({ln.rExpr}) = <b>{fmtNum(ln.tHeat, tempDec)} °C</b> → E<sub>{ln.num}</sub> = <b>{fmtNum(ln.E_val, 1)} Па</b>
+                        </li>
+                      ))}
+                    </ul>
+                    <FormulaRow num="3.10б">
+                      R<sub>п</sub><sup>с ПИ</sup> = 1/37 + {roofRpExpr} + 1/77 = <b>{fmtNum(roofWithVbRp, 2)} м²·ч·Па/мг</b> ({roof.hollowCore.airGapMuMode === 'mu_1' ? 'μвозд = 1 мг/(м·ч·Па)' : 'Rп.возд = 0 по СП 2.04.01-2020 п. 10.5'})
+                    </FormulaRow>
+                    <p className="text-xs font-semibold">Парциальные давления водяного пара e<sub>x</sub> (с пароизоляцией):</p>
+                    <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                      {roofWithVbLines.map((ln) => (
+                        <li key={`re2-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
+                          e<sub>{ln.num}</sub> = {fmtNum(internalConditions.e_v, 2)} − [({fmtNum(internalConditions.e_v, 2)} − {fmtNum(e_n_ot, 2)}) / {fmtNum(roofWithVbRp, 2)}] · ({ln.rpExpr}) = <b>{fmtNum(ln.e_val, 2)} Па</b> ({ln.e_val < ln.E_val ? '< E' : '≥ E'})
+                        </li>
+                      ))}
+                    </ul>
+                    {renderHtmlMoistureTable(
+                      `Таблица 3.2б – Показатели тепловлажностного режима ${roofTitleLabel} С ПАРОИЗОЛЯЦИЕЙ (Вариант 2, сечение по пустоте)`,
+                      roofWithVbSec.crossSectionProfile,
+                      true,
+                      roofTitleLabel,
+                      'with_vb'
+                    )}
+                  </div>
+                </div>
+              );
+            })()
           ) : (
-            renderHtmlMoistureTable(
-              `Таблица 3.2 – Показатели тепловлажностного режима ${roofTitleLabel} (сечение по пустоте)`,
-              roofVoidProfile,
-              true,
-              roofTitleLabel
-            )
+            <>
+              <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                {roofVoidCalcLines.map((ln) => (
+                  <li key={`rt-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
+                    t<sub>{ln.num}</sub> ({ln.label}) = {fmtTrim(internalConditions.t_v, 1)} − [({fmtTrim(internalConditions.t_v, 1)} − ({fmtTrim(climate.t_heating_period, 1)}))/{fmtNum(roofVoidR, 2)}] · ({ln.rExpr}) = <b>{fmtNum(ln.tHeat, tempDec)} °C</b> → E<sub>{ln.num}</sub> = <b>{fmtNum(ln.E_val, 1)} Па</b>
+                  </li>
+                ))}
+              </ul>
+              <FormulaRow num="3.10">
+                R<sub>п</sub> = 1/37 + {roofRpExpr} + 1/77 = <b>{fmtNum(roof.total_R_p, 2)} м²·ч·Па/мг</b> ({roof.hollowCore.airGapMuMode === 'mu_1' ? 'μвозд = 1 мг/(м·ч·Па), Rп.возд = δвозд/1' : 'Rп.возд = 0 по СП 2.04.01-2020 п. 10.5'})
+              </FormulaRow>
+              <FormulaRow num="3.11">
+                e<sub>x</sub> = e<sub>в</sub> − [(e<sub>в</sub> − e<sub>н</sub><sup>ср.от</sup>) / R<sub>п</sub>] · (1/37 + ΣR<sub>п.i</sub>)
+              </FormulaRow>
+              <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                {roofVoidCalcLines.map((ln) => (
+                  <li key={`re-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
+                    e<sub>{ln.num}</sub> = {fmtNum(internalConditions.e_v, 2)} − [({fmtNum(internalConditions.e_v, 2)} − {fmtNum(e_n_ot, 2)}) / {fmtNum(roof.total_R_p, 2)}] · ({ln.rpExpr}) = <b>{fmtNum(ln.e_val, 2)} Па</b> ({ln.e_val < ln.E_val ? '< E' : '≥ E'})
+                  </li>
+                ))}
+              </ul>
+              {renderHtmlMoistureTable(
+                `Таблица 3.2 – Показатели тепловлажностного режима ${roofTitleLabel} (сечение по пустоте)`,
+                roofVoidProfile,
+                !roof.voidSection.condensationRisk,
+                roofTitleLabel,
+                'single'
+              )}
+            </>
           )}
 
           <ReportFigure
@@ -1004,6 +1225,9 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
 
               <p className="indent-6 text-justify text-xs">
                 Конструкция перекрытия над техническим подпольем: <b>{basement.construction.name}</b>. Согласно Примечанию к таблице 5.2 СП 2.04.01-2020 для перекрытия над техническим подпольем приняты <b>условия эксплуатации «{internalConditions.basementExploitationConditions}»</b> (λ<sub>ут</sub> = {fmtTrim(basement.insulationLambda, 4)} Вт/(м·°С), α<sub>в.п</sub> = {fmtTrim(basement.alpha_v, 1)} Вт/(м²·°С), со стороны подполья принят <b>α<sub>п</sub> = {fmtTrim(basement.alpha_n, 1)} Вт/(м²·°С)</b> — {basement.alpha_n_label}, так как нижняя грань ПТП граничит не с улицей α<sub>н</sub> = 23, а с воздухом техподполья). Тепловой баланс технического подполья выполнен по <b>СП 2.04.01-2020 (Приложение К.1 — приведенный прямоугольник плана L × B, 4 зоны пола по грунту, наружные стены цоколя с α<sub>в.цок</sub> = {fmtTrim(basement.alpha_v_plinth, 1)} / α<sub>н.цок</sub> = {fmtTrim(basement.alpha_n_plinth, 1)} и цилиндрические инженерные сети СО, ГВС, ТС)</b>.
+                {basement.vaporBarrier
+                  ? ` В конструкции ПТП предусмотрен слой пароизоляции: ${basement.vaporBarrier.name} (δ = ${fmtTrim(basement.vaporBarrier.thicknessMm, 2)} мм, Rп = ${fmtTrim(basement.vaporBarrier.R_p, 3)} м²·ч·Па/мг; расположение: ${basement.vaporBarrier.placementLabel}).`
+                  : ''}
               </p>
 
               <ReportFigure
@@ -1236,30 +1460,108 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
               <FormulaRow num="4.10">
                 t<sub>x</sub> = t<sub>в</sub> − [(t<sub>в</sub> − t<sub>п</sub>) / R<sub>ПТП</sub>] · (1/α<sub>в.п</sub> + Σδ<sub>i</sub>/λ<sub>i</sub>)
               </FormulaRow>
-              <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
-                {basementCalcLines.map((ln) => (
-                  <li key={`bt-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
-                    t<sub>{ln.num}</sub> ({ln.label}) = {fmtTrim(internalConditions.t_v, 1)} − [({fmtTrim(internalConditions.t_v, 1)} − {fmtNum(basement.crawlSpaceTemp_t_p, 2)})/{fmtNum(basement.R_ptp, 2)}] · ({ln.rExpr}) = <b>{fmtNum(ln.tHeat, tempDec)} °C</b> → E<sub>{ln.num}</sub> = <b>{fmtNum(ln.E_val, 1)} Па</b>
-                  </li>
-                ))}
-              </ul>
-
               <FormulaRow num="4.11">
                 e<sub>x</sub> = e<sub>в</sub> − [(e<sub>в</sub> − e<sub>п</sub>) / R<sub>п.ПТП</sub>] · (1/37 + ΣR<sub>п.i</sub>),   где e<sub>п</sub> = ({basement.crawlSpaceRH}/100)·{fmtNum(basement.E_p, 1)} = <b>{fmtNum(basement.e_p, 2)} Па</b>
               </FormulaRow>
-              <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
-                {basementCalcLines.map((ln) => (
-                  <li key={`be-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
-                    e<sub>{ln.num}</sub> = {fmtNum(internalConditions.e_v, 2)} − [({fmtNum(internalConditions.e_v, 2)} − {fmtNum(basement.e_p, 2)}) / {fmtNum(basement.total_R_p, 2)}] · ({ln.rpExpr}) = <b>{fmtNum(ln.e_val, 2)} Па</b> ({ln.e_val < ln.E_val ? '< E' : '≥ E'})
-                  </li>
-                ))}
-              </ul>
 
-              {renderHtmlMoistureTable(
-                `Таблица 4.4 – Показатели тепловлажностного режима перекрытия над техподпольем (${basement.construction.id})`,
-                basement.crossSectionProfile,
-                !basement.crossSectionProfile.slice(1, -1).some((p) => p.delta_margin < 0),
-                'перекрытия над техподпольем'
+              {showBasementDual && noVbCalc ? (
+                (() => {
+                  const baseNoVb = noVbCalc.basement;
+                  const baseNoVbLines = extractProfileCalcLines(baseNoVb.crossSectionProfile, baseNoVb.total_R_p);
+                  return (
+                    <div className="space-y-4">
+                      {/* ВАРИАНТ 1: БЕЗ ПАРОИЗОЛЯЦИИ */}
+                      <div className="space-y-2 border-l-2 border-amber-500 pl-3 py-1">
+                        <p className="text-xs font-bold uppercase">
+                          4.3.1 Вариант 1 — Расчет ПТП БЕЗ пароизоляции (R<sub>ПТП</sub> = {fmtNum(baseNoVb.R_ptp, 2)} м²·°С/Вт, t<sub>п</sub> = {fmtNum(baseNoVb.crawlSpaceTemp_t_p, 2)} °C, R<sub>п.ПТП</sub> = {fmtNum(baseNoVb.total_R_p, 2)} м²·ч·Па/мг):
+                        </p>
+                        <p className="text-xs font-semibold">Температуры t<sub>x</sub> и давления насыщенного пара E<sub>x</sub> (без пароизоляции):</p>
+                        <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                          {baseNoVbLines.map((ln) => (
+                            <li key={`bt1-${ln.num}`}>
+                              t<sub>{ln.num}</sub> ({ln.label}) = {fmtTrim(internalConditions.t_v, 1)} − [({fmtTrim(internalConditions.t_v, 1)} − {fmtNum(baseNoVb.crawlSpaceTemp_t_p, 2)})/{fmtNum(baseNoVb.R_ptp, 2)}] · ({ln.rExpr}) = <b>{fmtNum(ln.tHeat, tempDec)} °C</b> → E<sub>{ln.num}</sub> = <b>{fmtNum(ln.E_val, 1)} Па</b>
+                            </li>
+                          ))}
+                        </ul>
+                        <FormulaRow num="4.11а">
+                          R<sub>п.ПТП</sub><sup>без ПИ</sup> = 1/37 + {buildRpSumExpr(baseNoVb.layers)} + 1/77 = <b>{fmtNum(baseNoVb.total_R_p, 2)} м²·ч·Па/мг</b>;   e<sub>п</sub> = <b>{fmtNum(baseNoVb.e_p, 2)} Па</b>
+                        </FormulaRow>
+                        <p className="text-xs font-semibold">Парциальные давления водяного пара e<sub>x</sub> (без пароизоляции):</p>
+                        <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                          {baseNoVbLines.map((ln) => (
+                            <li key={`be1-${ln.num}`}>
+                              e<sub>{ln.num}</sub> = {fmtNum(internalConditions.e_v, 2)} − [({fmtNum(internalConditions.e_v, 2)} − {fmtNum(baseNoVb.e_p, 2)}) / {fmtNum(baseNoVb.total_R_p, 2)}] · ({ln.rpExpr}) = <b>{fmtNum(ln.e_val, 2)} Па</b> ({ln.e_val < ln.E_val ? '< E' : '≥ E'})
+                            </li>
+                          ))}
+                        </ul>
+                        {renderHtmlMoistureTable(
+                          `Таблица 4.4а – Показатели тепловлажностного режима ПТП (${basement.construction.id}) БЕЗ ПАРОИЗОЛЯЦИИ (Вариант 1)`,
+                          baseNoVb.crossSectionProfile,
+                          false,
+                          'перекрытия над техподпольем',
+                          'without_vb'
+                        )}
+                      </div>
+
+                      {/* ВАРИАНТ 2: С ПАРОИЗОЛЯЦИЕЙ */}
+                      <div className="space-y-2 border-l-2 border-cyan-600 pl-3 py-1">
+                        <p className="text-xs font-bold uppercase">
+                          4.3.2 Вариант 2 — Повторный расчет ПТП С пароизоляцией: {basement.vaporBarrier!.name} (δ = {fmtTrim(basement.vaporBarrier!.thicknessMm, 2)} мм, R<sub>п</sub> = {fmtTrim(basement.vaporBarrier!.R_p, 3)} м²·ч·Па/мг; R<sub>ПТП</sub> = {fmtNum(basement.R_ptp, 2)} м²·°С/Вт, t<sub>п</sub> = {fmtNum(basement.crawlSpaceTemp_t_p, 2)} °C, R<sub>п.ПТП</sub> = {fmtNum(basement.total_R_p, 2)} м²·ч·Па/мг):
+                        </p>
+                        <p className="text-xs font-semibold">Температуры t<sub>x</sub> и давления насыщенного пара E<sub>x</sub> (с пароизоляцией):</p>
+                        <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                          {basementCalcLines.map((ln) => (
+                            <li key={`bt2-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
+                              t<sub>{ln.num}</sub> ({ln.label}) = {fmtTrim(internalConditions.t_v, 1)} − [({fmtTrim(internalConditions.t_v, 1)} − {fmtNum(basement.crawlSpaceTemp_t_p, 2)})/{fmtNum(basement.R_ptp, 2)}] · ({ln.rExpr}) = <b>{fmtNum(ln.tHeat, tempDec)} °C</b> → E<sub>{ln.num}</sub> = <b>{fmtNum(ln.E_val, 1)} Па</b>
+                            </li>
+                          ))}
+                        </ul>
+                        <FormulaRow num="4.11б">
+                          R<sub>п.ПТП</sub><sup>с ПИ</sup> = 1/37 + {basementRpExpr} + 1/77 = <b>{fmtNum(basement.total_R_p, 2)} м²·ч·Па/мг</b>;   e<sub>п</sub> = <b>{fmtNum(basement.e_p, 2)} Па</b>
+                        </FormulaRow>
+                        <p className="text-xs font-semibold">Парциальные давления водяного пара e<sub>x</sub> (с пароизоляцией):</p>
+                        <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                          {basementCalcLines.map((ln) => (
+                            <li key={`be2-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
+                              e<sub>{ln.num}</sub> = {fmtNum(internalConditions.e_v, 2)} − [({fmtNum(internalConditions.e_v, 2)} − {fmtNum(basement.e_p, 2)}) / {fmtNum(basement.total_R_p, 2)}] · ({ln.rpExpr}) = <b>{fmtNum(ln.e_val, 2)} Па</b> ({ln.e_val < ln.E_val ? '< E' : '≥ E'})
+                            </li>
+                          ))}
+                        </ul>
+                        {renderHtmlMoistureTable(
+                          `Таблица 4.4б – Показатели тепловлажностного режима ПТП (${basement.construction.id}) С ПАРОИЗОЛЯЦИЕЙ (Вариант 2)`,
+                          basement.crossSectionProfile,
+                          true,
+                          'перекрытия над техподпольем',
+                          'with_vb'
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : (
+                <>
+                  <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                    {basementCalcLines.map((ln) => (
+                      <li key={`bt-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
+                        t<sub>{ln.num}</sub> ({ln.label}) = {fmtTrim(internalConditions.t_v, 1)} − [({fmtTrim(internalConditions.t_v, 1)} − {fmtNum(basement.crawlSpaceTemp_t_p, 2)})/{fmtNum(basement.R_ptp, 2)}] · ({ln.rExpr}) = <b>{fmtNum(ln.tHeat, tempDec)} °C</b> → E<sub>{ln.num}</sub> = <b>{fmtNum(ln.E_val, 1)} Па</b>
+                      </li>
+                    ))}
+                  </ul>
+                  <ul className="list-disc list-inside text-[11px] font-mono space-y-0.5 pl-2">
+                    {basementCalcLines.map((ln) => (
+                      <li key={`be-${ln.num}`} className={ln.isVb ? 'font-bold bg-gray-100 px-1' : ''}>
+                        e<sub>{ln.num}</sub> = {fmtNum(internalConditions.e_v, 2)} − [({fmtNum(internalConditions.e_v, 2)} − {fmtNum(basement.e_p, 2)}) / {fmtNum(basement.total_R_p, 2)}] · ({ln.rpExpr}) = <b>{fmtNum(ln.e_val, 2)} Па</b> ({ln.e_val < ln.E_val ? '< E' : '≥ E'})
+                      </li>
+                    ))}
+                  </ul>
+                  {renderHtmlMoistureTable(
+                    `Таблица 4.4 – Показатели тепловлажностного режима перекрытия над техподпольем (${basement.construction.id})`,
+                    basement.crossSectionProfile,
+                    !basement.crossSectionProfile.slice(1, -1).some((p) => p.delta_margin < 0),
+                    'перекрытия над техподпольем',
+                    'single'
+                  )}
+                </>
               )}
 
               <ReportFigure

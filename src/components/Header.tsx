@@ -4,7 +4,7 @@
  * Верхняя панель приложения «Теплофизика-Калькулятор»
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   FileSpreadsheet,
   FileText,
@@ -44,6 +44,7 @@ interface HeaderProps {
   isBasementLicensed?: boolean;
   onOpenLicenseModal?: (scope?: LicenseScope) => void;
   onRequireCipherLicense?: (message?: string) => void;
+  onSecretAdminTrigger?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -64,9 +65,24 @@ export const Header: React.FC<HeaderProps> = ({
   isBasementLicensed = false,
   onOpenLicenseModal,
   onRequireCipherLicense,
+  onSecretAdminTrigger,
 }) => {
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const logoClicksRef = useRef<number[]>([]);
   const isCompliant = calc.summary.totalCompliance;
+  const isWordLicensed = Boolean(isCipherLicensed && isBasementLicensed);
+
+  const handleBrandIconClick = () => {
+    if (!onSecretAdminTrigger) return;
+    const now = Date.now();
+    const recent = logoClicksRef.current.filter((t) => now - t <= 2500);
+    recent.push(now);
+    logoClicksRef.current = recent;
+    if (recent.length >= 5) {
+      logoClicksRef.current = [];
+      onSecretAdminTrigger();
+    }
+  };
 
   useEffect(() => {
     if (!isDrawerOpen) return;
@@ -95,7 +111,10 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="flex items-center justify-between py-2 sm:py-2.5 gap-2">
             {/* Бренд и заголовок */}
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white font-bold shadow-md shadow-blue-500/20 shrink-0">
+              <div
+                onClick={handleBrandIconClick}
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-blue-600 flex items-center justify-center text-white font-bold shadow-md shadow-blue-500/20 shrink-0 select-none"
+              >
                 <Building2 className="w-5 h-5" />
               </div>
               <div className="min-w-0">
@@ -324,6 +343,18 @@ export const Header: React.FC<HeaderProps> = ({
                         {isBasementLicensed ? 'АКТИВЕН' : 'ЗАБЛОКИРОВАН'}
                       </span>
                     </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300">Отчёт Word (.docx):</span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          isWordLicensed
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-slate-800 text-slate-300 border border-slate-700'
+                        }`}
+                      >
+                        {isWordLicensed ? 'ОТКРЫТ' : 'НУЖНЫ ОБА КЛЮЧА'}
+                      </span>
+                    </div>
                     <button
                       type="button"
                       onClick={() => runAndClose(() => onOpenLicenseModal())}
@@ -365,15 +396,11 @@ export const Header: React.FC<HeaderProps> = ({
                 {onExportWord && (
                   <button
                     type="button"
-                    onClick={() =>
-                      runAndClose(
-                        isCipherLicensed
-                          ? onExportWord
-                          : () =>
-                              onRequireCipherLicense?.(
-                                'Скачивание пояснительной записки Word доступно после активации ключа расчёта по шифру.'
-                              )
-                      )
+                    onClick={() => runAndClose(onExportWord)}
+                    title={
+                      isWordLicensed
+                        ? 'Оба ключа активны — скачивание Word (.docx) открыто'
+                        : 'Для скачивания Word (.docx) активируйте оба ключа: Шифр и Подвал'
                     }
                     className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm transition cursor-pointer"
                   >
@@ -381,7 +408,11 @@ export const Header: React.FC<HeaderProps> = ({
                       <FileText className="w-4 h-4 shrink-0" />
                       <span>Скачать Word (.docx)</span>
                     </span>
-                    <Lock className="w-3.5 h-3.5 opacity-80 shrink-0" />
+                    {isWordLicensed ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 opacity-80 shrink-0" />
+                    )}
                   </button>
                 )}
 

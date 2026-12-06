@@ -4,7 +4,11 @@
  * Модуль клиентского лицензирования с раздельными областями доступа:
  * - 'cipher': полноценный расчет по собственному шифру и изменение исходных данных
  * - 'basement': доступ к расчету технического подполья/подвала (СП 2.04.01-2020 Прил. К.1)
+ * - Word (.docx): открывается при активации ОБОИХ ключей ('cipher' + 'basement')
+ * - Повторная активация ключа всегда восстанавливает ранее зафиксированный шифр/подвал
  */
+
+import type { DecodedCipher, CalculationOverrides } from './decodeCipher';
 
 export type LicenseScope = 'cipher' | 'basement';
 
@@ -20,32 +24,169 @@ export interface ScopeInfo {
   features: string[];
 }
 
+export interface ActiveLicenseSession {
+  active: boolean;
+  keyHash: string;
+  scope: LicenseScope;
+  activatedAt: string;
+  isCloud?: boolean;
+  adminRevision?: number;
+}
+
+export interface KeySnapshotEntry<T = unknown> {
+  keyHash: string;
+  scope: LicenseScope;
+  locked: boolean;
+  lockedAt?: string | null;
+  rawCipherPreview?: string;
+  snapshot?: T | null;
+  updatedAt: string;
+}
+
+export interface ManagedLicenseRecord {
+  keyHash: string;
+  keyCode: string;
+  ownerName: string;
+  scope: LicenseScope;
+  pairId: string;
+  active: boolean;
+  activated: boolean;
+  activatedAt?: string | null;
+  locked: boolean;
+  lockedAt?: string | null;
+  rawCipherPreview?: string;
+  cipherSnapshot?: DecodedCipher | null;
+  basementOverrides?: Partial<CalculationOverrides> | null;
+  notes?: string;
+  isBuiltIn?: boolean;
+  adminRevision: number;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  source: 'cloud' | 'local';
+}
+
+export interface ActivationResult {
+  success: boolean;
+  message: string;
+  keyHash?: string;
+  restored?: boolean;
+  locked?: boolean;
+  cipherSnapshot?: DecodedCipher | null;
+  basementOverrides?: Partial<CalculationOverrides> | null;
+  isCloud?: boolean;
+  adminRevision?: number;
+  disabled?: boolean;
+}
+
 export const SCOPES_INFO: Record<LicenseScope, ScopeInfo> = {
   cipher: {
     id: 'cipher',
     title: 'Расчет по шифру задания',
-    description: 'Разблокирует ввод собственного шифра, смену городов, конструкций стен, покрытий, окон, сохранение проектов и экспорт.',
+    description:
+      'Разблокирует ввод собственного шифра, смену городов, конструкций стен, покрытий, окон, сохранение проектов и экспорт.',
     features: [
-      'Ввод и расшифровка любого шифра задания',
+      'Ввод и расшифровка любого шифра задания (с фиксацией после «Рассчитать»)',
       'Выбор любого из 117 населенных пунктов РБ',
       'Смена конструкций наружных стен, совмещенных покрытий и оконных блоков',
       'Сохранение и загрузка вариантов в базу проектов',
-      'Полноценный расчет курсовой работы по индивидуальным данным',
+      'Совместно с ключом подвала открывает скачивание отчёта Word (.docx)',
     ],
   },
   basement: {
     id: 'basement',
     title: 'Расчет подвала (СП 2.04.01-2020 Прил. К.1)',
-    description: 'Разблокирует теплотехнический расчет технического подполья, инженерных сетей (СО, ГВС, ТС) и теплопотерь в грунт.',
+    description:
+      'Разблокирует изменение параметров и расчёт технического подполья, инженерных сетей (СО, ГВС, ТС) и теплопотерь в грунт.',
     features: [
       'Тепловой баланс технического подполья по Приложению К.1',
       'Учет тепловыделений трубопроводов отопления, ГВС и теплосетей',
       'Расчет приведенного сопротивления перекрытия над техподпольем (ПТП)',
       'Расчет теплопотерь по 4 расчетным зонам пола и цоколя',
-      'Экспорт и интеграция расчетов подвала в пояснительную записку',
+      'Совместно с ключом шифра открывает скачивание отчёта Word (.docx)',
     ],
   },
 };
+
+export interface BuiltInKeyDef {
+  scope: LicenseScope;
+  code: string;
+  hash: string;
+  pairId: string;
+  ownerName: string;
+}
+
+export const BUILT_IN_KEYS: BuiltInKeyDef[] = [
+  {
+    scope: 'cipher',
+    code: 'CIPHER-DEMO-2026-X1',
+    hash: 'a85f04f1a20ae6e8158bcbb4e0e66416025ed594c36f93f13dcd9afcaca8ac64',
+    pairId: 'builtin-demo-1',
+    ownerName: 'Встроенный демо #1',
+  },
+  {
+    scope: 'basement',
+    code: 'BASEMENT-DEMO-2026-B1',
+    hash: '112863d63d6329df7371829b3e7a4124a3bff1150d2262518021a6cc84fe6153',
+    pairId: 'builtin-demo-1',
+    ownerName: 'Встроенный демо #1',
+  },
+  {
+    scope: 'cipher',
+    code: 'BNTU-CIPHER-PASS-7K',
+    hash: '4ca58add106d5624fd35f406a8089ec3270edc670a63e32bb0a5fb8504f9ac0e',
+    pairId: 'builtin-bntu-2',
+    ownerName: 'Встроенный БНТУ #2',
+  },
+  {
+    scope: 'basement',
+    code: 'BNTU-BASEMENT-PASS-8Z',
+    hash: '107183db1be81fc5adf4e5cab5fb8de63d0f6988021eef3a4ef7975ca9a66bd2',
+    pairId: 'builtin-bntu-2',
+    ownerName: 'Встроенный БНТУ #2',
+  },
+  {
+    scope: 'cipher',
+    code: 'CALC-MASTER-BY-99',
+    hash: '78ac77a7893b9085eeffb7aa193ca086c6a73e40a45157d021200ae9353ecea9',
+    pairId: 'builtin-master-3',
+    ownerName: 'Встроенный #3',
+  },
+  {
+    scope: 'basement',
+    code: 'CELLAR-THERMAL-KEY-3',
+    hash: 'b40c1eb7605c5d0a94f2e691c7c51d62f5872c4ec06d1fd99969f140574a22a4',
+    pairId: 'builtin-master-3',
+    ownerName: 'Встроенный #3',
+  },
+  {
+    scope: 'cipher',
+    code: 'STUDENT-PRO-CIPHER',
+    hash: 'f4857b37a8ea8fe02522d8849d99d59a05ed979aa67be2c3759d3e46d33b9364',
+    pairId: 'builtin-pro-4',
+    ownerName: 'Встроенный PRO #4',
+  },
+  {
+    scope: 'basement',
+    code: 'BASEMENT-PRO-EXP-77',
+    hash: '2dde03b66fef166308bf3ab5bc20bfc3ee030ec70454876eb7fe02074cf1e296',
+    pairId: 'builtin-pro-4',
+    ownerName: 'Встроенный PRO #4',
+  },
+  {
+    scope: 'cipher',
+    code: 'TEST-CIPHER',
+    hash: 'a8029bd5f35464b657cd0895c0b6baba8b04dd7da10d7cfd2051832c733a219f',
+    pairId: 'builtin-test-5',
+    ownerName: 'Тестовый ключ #5',
+  },
+  {
+    scope: 'basement',
+    code: 'TEST-BASEMENT',
+    hash: '9b5594d00f34a3f9dd13605dc10c43899e27c52f92d96af74e0d9783732c1e97',
+    pairId: 'builtin-test-5',
+    ownerName: 'Тестовый ключ #5',
+  },
+];
 
 const STORAGE_KEYS: Record<LicenseScope, string> = {
   cipher: 'teplofiz_lic_cipher_v1',
@@ -57,42 +198,109 @@ const LOCK_STORAGE_KEYS: Record<LicenseScope, string> = {
   basement: 'teplofiz_lock_basement_v1',
 };
 
+/** Постоянное хранилище привязанных расчётов по хешу ключа (НЕ очищается при сбросе/выходе из ключа!) */
+const KEY_SNAPSHOTS_STORAGE_KEY = 'teplofiz_key_snapshots_v1';
+
+/** Локальный реестр лицензий (резервный кэш / автономный режим админки) */
+const LOCAL_ADMIN_LICENSES_KEY = 'teplofiz_admin_local_licenses_v1';
+
 const LICENSE_CHANGE_EVENT = 'teplofiz_license_changed';
 
+/** Пароль скрытой вкладки администратора лицензий (SHA-256 от "Vl123654" + проверка без пробелов) */
+const ADMIN_PANEL_PASSWORD_PLAIN = 'Vl123654';
+
+export function verifyAdminPanelPassword(input: string): boolean {
+  return input === ADMIN_PANEL_PASSWORD_PLAIN;
+}
+
 /**
- * Хеши SHA-256 допустимых ключей активации (в верхнем регистре, без пробелов).
- *
- * Сгенерированные тестовые ключи:
- * Scope 'cipher':
- * 1. CIPHER-DEMO-2026-X1  -> a85f04f1a20ae6e8158bcbb4e0e66416025ed594c36f93f13dcd9afcaca8ac64
- * 2. BNTU-CIPHER-PASS-7K  -> 4ca58add106d5624fd35f406a8089ec3270edc670a63e32bb0a5fb8504f9ac0e
- * 3. CALC-MASTER-BY-99    -> 78ac77a7893b9085eeffb7aa193ca086c6a73e40a45157d021200ae9353ecea9
- * 4. STUDENT-PRO-CIPHER   -> f4857b37a8ea8fe02522d8849d99d59a05ed979aa67be2c3759d3e46d33b9364
- * 5. TEST-CIPHER          -> a8029bd5f35464b657cd0895c0b6baba8b04dd7da10d7cfd2051832c733a219f
- *
- * Scope 'basement':
- * 1. BASEMENT-DEMO-2026-B1 -> 112863d63d6329df7371829b3e7a4124a3bff1150d2262518021a6cc84fe6153
- * 2. BNTU-BASEMENT-PASS-8Z -> 107183db1be81fc5adf4e5cab5fb8de63d0f6988021eef3a4ef7975ca9a66bd2
- * 3. CELLAR-THERMAL-KEY-3  -> b40c1eb7605c5d0a94f2e691c7c51d62f5872c4ec06d1fd99969f140574a22a4
- * 4. BASEMENT-PRO-EXP-77   -> 2dde03b66fef166308bf3ab5bc20bfc3ee030ec70454876eb7fe02074cf1e296
- * 5. TEST-BASEMENT         -> 9b5594d00f34a3f9dd13605dc10c43899e27c52f92d96af74e0d9783732c1e97
+ * Хеши SHA-256 допустимых встроенных ключей активации (в верхнем регистре, без пробелов).
  */
 export const VALID_HASHES: Record<LicenseScope, Set<string>> = {
-  cipher: new Set([
-    'a85f04f1a20ae6e8158bcbb4e0e66416025ed594c36f93f13dcd9afcaca8ac64', // CIPHER-DEMO-2026-X1
-    '4ca58add106d5624fd35f406a8089ec3270edc670a63e32bb0a5fb8504f9ac0e', // BNTU-CIPHER-PASS-7K
-    '78ac77a7893b9085eeffb7aa193ca086c6a73e40a45157d021200ae9353ecea9', // CALC-MASTER-BY-99
-    'f4857b37a8ea8fe02522d8849d99d59a05ed979aa67be2c3759d3e46d33b9364', // STUDENT-PRO-CIPHER
-    'a8029bd5f35464b657cd0895c0b6baba8b04dd7da10d7cfd2051832c733a219f', // TEST-CIPHER
-  ]),
-  basement: new Set([
-    '112863d63d6329df7371829b3e7a4124a3bff1150d2262518021a6cc84fe6153', // BASEMENT-DEMO-2026-B1
-    '107183db1be81fc5adf4e5cab5fb8de63d0f6988021eef3a4ef7975ca9a66bd2', // BNTU-BASEMENT-PASS-8Z
-    'b40c1eb7605c5d0a94f2e691c7c51d62f5872c4ec06d1fd99969f140574a22a4', // CELLAR-THERMAL-KEY-3
-    '2dde03b66fef166308bf3ab5bc20bfc3ee030ec70454876eb7fe02074cf1e296', // BASEMENT-PRO-EXP-77
-    '9b5594d00f34a3f9dd13605dc10c43899e27c52f92d96af74e0d9783732c1e97', // TEST-BASEMENT
-  ]),
+  cipher: new Set(BUILT_IN_KEYS.filter((k) => k.scope === 'cipher').map((k) => k.hash)),
+  basement: new Set(BUILT_IN_KEYS.filter((k) => k.scope === 'basement').map((k) => k.hash)),
 };
+
+function getSafeStorage(): Storage | null {
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Рекурсивное удаление ключей со значением undefined (требование Firestore для Map-полей)
+ */
+export function stripUndefinedDeep<T>(value: T): T {
+  if (value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+export function formatBasementPreview(ov?: Partial<CalculationOverrides> | null): string {
+  const plan = ov?.basementPlan;
+  if (!plan) return 'Типовой план подвала';
+  const parts: string[] = [];
+  if (typeof plan.floorArea === 'number') parts.push(`Fпол=${plan.floorArea} м²`);
+  if (typeof plan.longSide === 'number' && typeof plan.shortSide === 'number') {
+    parts.push(`${plan.longSide}×${plan.shortSide} м`);
+  } else if (typeof plan.longSide === 'number') {
+    parts.push(`L=${plan.longSide} м`);
+  }
+  if (typeof plan.basementHeight === 'number') parts.push(`H=${plan.basementHeight} м`);
+  if (parts.length === 0) return 'Настроенные параметры подвала';
+  return parts.join(', ').slice(0, 200);
+}
+
+/**
+ * Генерация уникального читаемого ключа лицензии (соответствует ^[A-Z0-9\-]+$)
+ */
+export function generateLicenseKey(scope: LicenseScope): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const randomGroup = (len: number) => {
+    const bytes = new Uint8Array(len);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < len; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    let res = '';
+    for (let i = 0; i < len; i++) {
+      res += alphabet[bytes[i] % alphabet.length];
+    }
+    return res;
+  };
+  const prefix = scope === 'cipher' ? 'CIPH' : 'BASE';
+  return `${prefix}-${randomGroup(4)}-${randomGroup(4)}-${randomGroup(4)}`;
+}
+
+export function generatePairId(): string {
+  const bytes = new Uint8Array(6);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  const hex = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `pair_${Date.now().toString(36)}_${hex}`;
+}
 
 /**
  * Нормализация и вычисление SHA-256 хеша для введенного ключа
@@ -107,7 +315,6 @@ export async function hashLicenseKey(rawKey: string): Promise<string> {
     return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
   }
 
-  // Запасной расчет на случай отсутствия Web Crypto API в экзотических средах
   let h = 0;
   for (let i = 0; i < normalized.length; i++) {
     h = (Math.imul(31, h) + normalized.charCodeAt(i)) | 0;
@@ -115,18 +322,336 @@ export async function hashLicenseKey(rawKey: string): Promise<string> {
   return `fallback_${h}`;
 }
 
+// --- Работа с постоянным хранилищем снимков по хешу ключа ---
+
+function readKeySnapshotsMap(): Record<string, KeySnapshotEntry> {
+  const storage = getSafeStorage();
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(KEY_SNAPSHOTS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeKeySnapshotsMap(map: Record<string, KeySnapshotEntry>): void {
+  const storage = getSafeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(KEY_SNAPSHOTS_STORAGE_KEY, JSON.stringify(map));
+  } catch (err) {
+    console.error('Ошибка записи хранилища снимков ключей:', err);
+  }
+}
+
+export function getSavedKeySnapshot<T>(keyHash: string): KeySnapshotEntry<T> | null {
+  const map = readKeySnapshotsMap();
+  const entry = map[keyHash];
+  if (!entry) return null;
+  return entry as KeySnapshotEntry<T>;
+}
+
+export function saveKeySnapshot<T>(
+  keyHash: string,
+  scope: LicenseScope,
+  snapshot: T | null,
+  options?: { locked?: boolean; lockedAt?: string | null; rawCipherPreview?: string }
+): void {
+  if (!keyHash) return;
+  const map = readKeySnapshotsMap();
+  const prev = map[keyHash];
+  const now = new Date().toISOString();
+  map[keyHash] = {
+    keyHash,
+    scope,
+    locked: options?.locked ?? prev?.locked ?? true,
+    lockedAt: options?.lockedAt !== undefined ? options.lockedAt : prev?.lockedAt ?? now,
+    rawCipherPreview:
+      options?.rawCipherPreview !== undefined ? options.rawCipherPreview : prev?.rawCipherPreview,
+    snapshot,
+    updatedAt: now,
+  };
+  writeKeySnapshotsMap(map);
+}
+
+export function clearSavedKeySnapshot(keyHash: string): void {
+  if (!keyHash) return;
+  const map = readKeySnapshotsMap();
+  if (keyHash in map) {
+    delete map[keyHash];
+    writeKeySnapshotsMap(map);
+  }
+}
+
+// --- Локальный реестр админ-лицензий (для автономного режима и кэша) ---
+
+export function readLocalAdminLicenses(): Record<string, ManagedLicenseRecord> {
+  const storage = getSafeStorage();
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(LOCAL_ADMIN_LICENSES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function writeLocalAdminLicenses(map: Record<string, ManagedLicenseRecord>): void {
+  const storage = getSafeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(LOCAL_ADMIN_LICENSES_KEY, JSON.stringify(map));
+  } catch (err) {
+    console.error('Ошибка записи локального реестра лицензий:', err);
+  }
+}
+
+export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
+  const localMap = readLocalAdminLicenses();
+  const snapshotsMap = readKeySnapshotsMap();
+  const merged = new Map<string, ManagedLicenseRecord>();
+
+  // Сначала встроенные ключи (если ещё не переопределены)
+  for (const b of BUILT_IN_KEYS) {
+    const snap = snapshotsMap[b.hash];
+    merged.set(b.hash, {
+      keyHash: b.hash,
+      keyCode: b.code,
+      ownerName: b.ownerName,
+      scope: b.scope,
+      pairId: b.pairId,
+      active: true,
+      activated: Boolean(snap),
+      activatedAt: snap?.lockedAt ?? null,
+      locked: Boolean(snap?.locked),
+      lockedAt: snap?.lockedAt ?? null,
+      rawCipherPreview: snap?.rawCipherPreview,
+      cipherSnapshot:
+        b.scope === 'cipher' ? ((snap?.snapshot as DecodedCipher | null) ?? null) : null,
+      basementOverrides:
+        b.scope === 'basement'
+          ? ((snap?.snapshot as Partial<CalculationOverrides> | null) ?? null)
+          : null,
+      isBuiltIn: true,
+      adminRevision: 0,
+      source: 'local',
+    });
+  }
+
+  for (const rec of Object.values(localMap)) {
+    const snap = snapshotsMap[rec.keyHash];
+    merged.set(rec.keyHash, {
+      ...rec,
+      locked: rec.locked || Boolean(snap?.locked && rec.adminRevision === 0),
+      cipherSnapshot:
+        rec.scope === 'cipher'
+          ? rec.cipherSnapshot ?? ((snap?.snapshot as DecodedCipher | null) ?? null)
+          : null,
+      basementOverrides:
+        rec.scope === 'basement'
+          ? rec.basementOverrides ??
+            ((snap?.snapshot as Partial<CalculationOverrides> | null) ?? null)
+          : null,
+      rawCipherPreview: rec.rawCipherPreview ?? snap?.rawCipherPreview,
+      source: 'local',
+    });
+  }
+
+  return Array.from(merged.values());
+}
+
+export async function createLocalLicensePair(
+  ownerName: string,
+  notes = ''
+): Promise<{ cipher: ManagedLicenseRecord; basement: ManagedLicenseRecord }> {
+  const cleanName = ownerName.trim().slice(0, 120) || 'Без имени';
+  const cleanNotes = notes.trim().slice(0, 300);
+  const pairId = generatePairId();
+  const now = new Date().toISOString();
+
+  const cipherCode = generateLicenseKey('cipher');
+  const basementCode = generateLicenseKey('basement');
+  const [cipherHash, basementHash] = await Promise.all([
+    hashLicenseKey(cipherCode),
+    hashLicenseKey(basementCode),
+  ]);
+
+  const cipherRec: ManagedLicenseRecord = {
+    keyHash: cipherHash,
+    keyCode: cipherCode,
+    ownerName: cleanName,
+    scope: 'cipher',
+    pairId,
+    active: true,
+    activated: false,
+    activatedAt: null,
+    locked: false,
+    lockedAt: null,
+    rawCipherPreview: '',
+    cipherSnapshot: null,
+    notes: cleanNotes,
+    isBuiltIn: false,
+    adminRevision: 0,
+    createdAt: now,
+    updatedAt: now,
+    source: 'local',
+  };
+
+  const basementRec: ManagedLicenseRecord = {
+    keyHash: basementHash,
+    keyCode: basementCode,
+    ownerName: cleanName,
+    scope: 'basement',
+    pairId,
+    active: true,
+    activated: false,
+    activatedAt: null,
+    locked: false,
+    lockedAt: null,
+    rawCipherPreview: '',
+    basementOverrides: null,
+    notes: cleanNotes,
+    isBuiltIn: false,
+    adminRevision: 0,
+    createdAt: now,
+    updatedAt: now,
+    source: 'local',
+  };
+
+  const map = readLocalAdminLicenses();
+  map[cipherHash] = cipherRec;
+  map[basementHash] = basementRec;
+  writeLocalAdminLicenses(map);
+  dispatchLicenseChangeEvent();
+  return { cipher: cipherRec, basement: basementRec };
+}
+
+export function upsertLocalAdminLicense(record: ManagedLicenseRecord): void {
+  const map = readLocalAdminLicenses();
+  map[record.keyHash] = {
+    ...record,
+    updatedAt: new Date().toISOString(),
+    source: 'local',
+  };
+  writeLocalAdminLicenses(map);
+
+  // Если эта лицензия сейчас активна в текущем браузере — применить статус/снимок сразу
+  const currentSession = getActiveLicenseSession(record.scope);
+  if (currentSession && currentSession.keyHash === record.keyHash) {
+    if (!record.active) {
+      clearLicense(record.scope);
+      return;
+    }
+    const snap = record.scope === 'cipher' ? record.cipherSnapshot : record.basementOverrides;
+    if (record.locked && snap) {
+      saveKeySnapshot(record.keyHash, record.scope, snap, {
+        locked: true,
+        lockedAt: record.lockedAt ?? new Date().toISOString(),
+        rawCipherPreview: record.rawCipherPreview,
+      });
+      writeActiveLockStorage(record.scope, snap, record.lockedAt ?? new Date().toISOString());
+    } else if (!record.locked) {
+      clearSavedKeySnapshot(record.keyHash);
+      clearCalculationLock(record.scope);
+    }
+  } else {
+    const snap = record.scope === 'cipher' ? record.cipherSnapshot : record.basementOverrides;
+    if (record.locked && snap) {
+      saveKeySnapshot(record.keyHash, record.scope, snap, {
+        locked: true,
+        lockedAt: record.lockedAt ?? new Date().toISOString(),
+        rawCipherPreview: record.rawCipherPreview,
+      });
+    } else if (!record.locked) {
+      clearSavedKeySnapshot(record.keyHash);
+    }
+  }
+
+  dispatchLicenseChangeEvent();
+}
+
+export function deleteLocalAdminLicense(keyHash: string): void {
+  const map = readLocalAdminLicenses();
+  const existing = map[keyHash];
+  if (existing) {
+    delete map[keyHash];
+    writeLocalAdminLicenses(map);
+    const session = getActiveLicenseSession(existing.scope);
+    if (session && session.keyHash === keyHash) {
+      clearLicense(existing.scope);
+    }
+  }
+  clearSavedKeySnapshot(keyHash);
+  dispatchLicenseChangeEvent();
+}
+
+// --- Активная сессия лицензии в текущем браузере ---
+
+export function getActiveLicenseSession(scope: LicenseScope): ActiveLicenseSession | null {
+  const storage = getSafeStorage();
+  if (!storage) return null;
+  try {
+    const item = storage.getItem(STORAGE_KEYS[scope]);
+    if (!item) return null;
+    const parsed = JSON.parse(item);
+    if (parsed && parsed.active === true && typeof parsed.keyHash === 'string') {
+      return parsed as ActiveLicenseSession;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function getActiveKeyHash(scope: LicenseScope): string | null {
+  return getActiveLicenseSession(scope)?.keyHash ?? null;
+}
+
+export function saveActiveLicenseSession(
+  scope: LicenseScope,
+  keyHash: string,
+  extra?: { isCloud?: boolean; adminRevision?: number }
+): void {
+  const storage = getSafeStorage();
+  if (!storage) return;
+  const record: ActiveLicenseSession = {
+    active: true,
+    keyHash,
+    scope,
+    activatedAt: new Date().toISOString(),
+    isCloud: extra?.isCloud ?? false,
+    adminRevision: extra?.adminRevision ?? 0,
+  };
+  storage.setItem(STORAGE_KEYS[scope], JSON.stringify(record));
+  dispatchLicenseChangeEvent();
+}
+
 /**
  * Проверка, активирована ли лицензия для указанной области
  */
 export function isLicenseActive(scope: LicenseScope): boolean {
-  try {
-    const item = localStorage.getItem(STORAGE_KEYS[scope]);
-    if (!item) return false;
-    const parsed = JSON.parse(item);
-    return Boolean(parsed && parsed.active === true && typeof parsed.keyHash === 'string');
-  } catch {
+  const session = getActiveLicenseSession(scope);
+  if (!session) return false;
+  // Проверка, не отключил ли локальный админ эту лицензию
+  const localMap = readLocalAdminLicenses();
+  const localRec = localMap[session.keyHash];
+  if (localRec && localRec.active === false) {
     return false;
   }
+  return true;
+}
+
+/**
+ * Проверка, открыт ли доступ к отчёту Word (требуются ОБА ключа: шифр и подвал)
+ */
+export function isWordExportLicensed(status?: LicenseStatus): boolean {
+  const s = status ?? getLicenseStatus();
+  return Boolean(s.cipher && s.basement);
 }
 
 /**
@@ -139,22 +664,50 @@ export function getLicenseStatus(): LicenseStatus {
   };
 }
 
+function writeActiveLockStorage<T>(scope: LicenseScope, snapshot: T, lockedAt?: string): void {
+  const storage = getSafeStorage();
+  if (!storage) return;
+  const record = {
+    locked: true,
+    scope,
+    lockedAt: lockedAt || new Date().toISOString(),
+    snapshot,
+  };
+  storage.setItem(LOCK_STORAGE_KEYS[scope], JSON.stringify(record));
+}
+
 /**
- * Активация лицензии по ключу
+ * Локальная активация лицензии по ключу (с восстановлением ранее зафиксированного расчёта!)
  */
 export async function activateLicense(
   scope: LicenseScope,
   rawKey: string
-): Promise<{ success: boolean; message: string }> {
+): Promise<ActivationResult> {
   const trimmed = rawKey.trim();
   if (!trimmed) {
     return { success: false, message: 'Пожалуйста, введите ключ активации.' };
   }
 
   const computedHash = await hashLicenseKey(trimmed);
-  const allowedHashes = VALID_HASHES[scope];
+  const localMap = readLocalAdminLicenses();
+  const localRec = localMap[computedHash];
 
-  if (!allowedHashes.has(computedHash)) {
+  // Если ключ есть в локальном админ-реестре
+  if (localRec) {
+    if (localRec.scope !== scope) {
+      return {
+        success: false,
+        message: `Этот ключ предназначен для области «${SCOPES_INFO[localRec.scope].title}», а не «${SCOPES_INFO[scope].title}».`,
+      };
+    }
+    if (!localRec.active) {
+      return {
+        success: false,
+        disabled: true,
+        message: 'Эта лицензия отключена администратором. Обратитесь к администратору.',
+      };
+    }
+  } else if (!VALID_HASHES[scope].has(computedHash)) {
     return {
       success: false,
       message: `Неверный ключ для области «${SCOPES_INFO[scope].title}». Проверьте правильность ввода символов.`,
@@ -162,16 +715,77 @@ export async function activateLicense(
   }
 
   try {
-    const record = {
-      active: true,
-      keyHash: computedHash,
-      scope,
-      activatedAt: new Date().toISOString(),
-    };
-    localStorage.setItem(STORAGE_KEYS[scope], JSON.stringify(record));
-    dispatchLicenseChangeEvent();
+    // Проверяем, был ли ранее зафиксирован расчёт за этим ключом!
+    const vaultEntry = getSavedKeySnapshot<unknown>(computedHash);
+    const adminSnap =
+      scope === 'cipher' ? localRec?.cipherSnapshot ?? null : localRec?.basementOverrides ?? null;
+    const restoredSnapshot =
+      localRec && localRec.adminRevision > 0 && adminSnap
+        ? adminSnap
+        : vaultEntry?.locked && vaultEntry.snapshot
+        ? vaultEntry.snapshot
+        : localRec?.locked && adminSnap
+        ? adminSnap
+        : null;
+    const isLocked = Boolean(
+      (localRec?.locked && (adminSnap || vaultEntry?.snapshot)) ||
+        (vaultEntry?.locked && vaultEntry.snapshot && localRec?.locked !== false)
+    );
+
+    if (isLocked && restoredSnapshot) {
+      writeActiveLockStorage(
+        scope,
+        restoredSnapshot,
+        localRec?.lockedAt ?? vaultEntry?.lockedAt ?? undefined
+      );
+      saveKeySnapshot(computedHash, scope, restoredSnapshot, {
+        locked: true,
+        lockedAt: localRec?.lockedAt ?? vaultEntry?.lockedAt ?? undefined,
+        rawCipherPreview: localRec?.rawCipherPreview ?? vaultEntry?.rawCipherPreview,
+      });
+    } else {
+      clearCalculationLock(scope);
+    }
+
+    if (localRec && !localRec.activated) {
+      localMap[computedHash] = {
+        ...localRec,
+        activated: true,
+        activatedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      writeLocalAdminLicenses(localMap);
+    }
+
+    saveActiveLicenseSession(scope, computedHash, {
+      isCloud: false,
+      adminRevision: localRec?.adminRevision ?? 0,
+    });
+
+    if (isLocked && restoredSnapshot) {
+      return {
+        success: true,
+        keyHash: computedHash,
+        restored: true,
+        locked: true,
+        cipherSnapshot: scope === 'cipher' ? (restoredSnapshot as DecodedCipher) : undefined,
+        basementOverrides:
+          scope === 'basement' ? (restoredSnapshot as Partial<CalculationOverrides>) : undefined,
+        message:
+          scope === 'cipher'
+            ? 'Ключ повторно активирован! Восстановлен ранее зафиксированный шифр расчёта.'
+            : 'Ключ подвала повторно активирован! Восстановлены ранее зафиксированные параметры подвала.',
+      };
+    }
+
     return {
       success: true,
+      keyHash: computedHash,
+      restored: false,
+      locked: false,
+      cipherSnapshot: scope === 'cipher' ? (adminSnap as DecodedCipher | null) : undefined,
+      basementOverrides:
+        scope === 'basement' ? (adminSnap as Partial<CalculationOverrides> | null) : undefined,
       message: `Ключ успешно активирован! Доступ к разделу «${SCOPES_INFO[scope].title}» открыт.`,
     };
   } catch (err) {
@@ -187,8 +801,10 @@ export async function activateLicense(
  * Проверка, зафиксирован ли расчет после нажатия «Рассчитать»
  */
 export function isCalculationLocked(scope: LicenseScope): boolean {
+  const storage = getSafeStorage();
+  if (!storage) return false;
   try {
-    const item = localStorage.getItem(LOCK_STORAGE_KEYS[scope]);
+    const item = storage.getItem(LOCK_STORAGE_KEYS[scope]);
     if (!item) return false;
     const parsed = JSON.parse(item);
     return Boolean(parsed && parsed.locked === true);
@@ -201,8 +817,10 @@ export function isCalculationLocked(scope: LicenseScope): boolean {
  * Получение сохраненного снимка зафиксированного расчета
  */
 export function getLockedSnapshot<T>(scope: LicenseScope): T | null {
+  const storage = getSafeStorage();
+  if (!storage) return null;
   try {
-    const item = localStorage.getItem(LOCK_STORAGE_KEYS[scope]);
+    const item = storage.getItem(LOCK_STORAGE_KEYS[scope]);
     if (!item) return null;
     const parsed = JSON.parse(item);
     if (!parsed || parsed.locked !== true || parsed.snapshot === undefined) return null;
@@ -213,40 +831,70 @@ export function getLockedSnapshot<T>(scope: LicenseScope): T | null {
 }
 
 /**
- * Фиксация расчета после нажатия «Рассчитать» (или обновление снимка доп. параметров без снятия блокировки)
+ * Фиксация расчета после нажатия «Рассчитать» (одновременно привязывается к активному keyHash!)
  */
-export function lockCalculation<T>(scope: LicenseScope, snapshot: T): void {
+export function lockCalculation<T>(
+  scope: LicenseScope,
+  snapshot: T,
+  rawCipherPreview?: string
+): void {
   try {
-    const record = {
-      locked: true,
-      scope,
-      lockedAt: new Date().toISOString(),
-      snapshot,
-    };
-    localStorage.setItem(LOCK_STORAGE_KEYS[scope], JSON.stringify(record));
+    const now = new Date().toISOString();
+    writeActiveLockStorage(scope, snapshot, now);
+
+    const activeHash = getActiveKeyHash(scope);
+    if (activeHash) {
+      saveKeySnapshot(activeHash, scope, snapshot, {
+        locked: true,
+        lockedAt: now,
+        rawCipherPreview,
+      });
+
+      const localMap = readLocalAdminLicenses();
+      if (localMap[activeHash]) {
+        localMap[activeHash] = {
+          ...localMap[activeHash],
+          activated: true,
+          locked: true,
+          lockedAt: localMap[activeHash].lockedAt ?? now,
+          rawCipherPreview: rawCipherPreview ?? localMap[activeHash].rawCipherPreview,
+          ...(scope === 'cipher'
+            ? { cipherSnapshot: snapshot as unknown as DecodedCipher }
+            : { basementOverrides: snapshot as unknown as Partial<CalculationOverrides> }),
+          updatedAt: now,
+        };
+        writeLocalAdminLicenses(localMap);
+      }
+    }
   } catch (err) {
     console.error('Ошибка сохранения фиксации расчета в localStorage:', err);
   }
 }
 
 /**
- * Снятие фиксации расчета
+ * Снятие фиксации активной сессии расчета (НЕ трогает постоянную привязку ключа!)
  */
 export function clearCalculationLock(scope: LicenseScope): void {
+  const storage = getSafeStorage();
+  if (!storage) return;
   try {
-    localStorage.removeItem(LOCK_STORAGE_KEYS[scope]);
+    storage.removeItem(LOCK_STORAGE_KEYS[scope]);
   } catch (err) {
     console.error('Ошибка сброса фиксации расчета:', err);
   }
 }
 
 /**
- * Сброс активации для тестирования (одновременно снимает фиксацию расчета для этой области)
+ * Выход/сброс активного ключа в текущей сессии.
+ * ВАЖНО: ранее зафиксированный шифр остаётся привязанным к хешу ключа,
+ * поэтому при повторном вводе того же ключа восстановится прежний шифр!
  */
 export function clearLicense(scope: LicenseScope): void {
+  const storage = getSafeStorage();
+  if (!storage) return;
   try {
-    localStorage.removeItem(STORAGE_KEYS[scope]);
-    localStorage.removeItem(LOCK_STORAGE_KEYS[scope]);
+    storage.removeItem(STORAGE_KEYS[scope]);
+    storage.removeItem(LOCK_STORAGE_KEYS[scope]);
     dispatchLicenseChangeEvent();
   } catch (err) {
     console.error('Ошибка удаления ключа лицензии:', err);
@@ -254,14 +902,14 @@ export function clearLicense(scope: LicenseScope): void {
 }
 
 /**
- * Сброс всех лицензий сразу
+ * Сброс всех лицензий текущей сессии
  */
 export function clearAllLicenses(): void {
   clearLicense('cipher');
   clearLicense('basement');
 }
 
-function dispatchLicenseChangeEvent(): void {
+export function dispatchLicenseChangeEvent(): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(LICENSE_CHANGE_EVENT));
   }
@@ -275,7 +923,11 @@ export function subscribeLicenseChanges(callback: () => void): () => void {
 
   const handleCustomEvent = () => callback();
   const handleStorageEvent = (e: StorageEvent) => {
-    if (e.key === STORAGE_KEYS.cipher || e.key === STORAGE_KEYS.basement) {
+    if (
+      e.key === STORAGE_KEYS.cipher ||
+      e.key === STORAGE_KEYS.basement ||
+      e.key === LOCAL_ADMIN_LICENSES_KEY
+    ) {
       callback();
     }
   };

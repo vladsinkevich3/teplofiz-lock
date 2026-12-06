@@ -40,6 +40,7 @@ interface TaskCipherInputProps {
   onExportExcel?: () => void;
   onExportWord?: () => void;
   isCipherLicensed?: boolean;
+  isBasementLicensed?: boolean;
   onRequireCipherLicense?: (message?: string) => void;
   onOpenLicenseModal?: () => void;
 }
@@ -75,9 +76,11 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
   onExportExcel,
   onExportWord,
   isCipherLicensed = true,
+  isBasementLicensed = false,
   onRequireCipherLicense,
   onOpenLicenseModal,
 }) => {
+  const isWordLicensed = Boolean(isCipherLicensed && isBasementLicensed);
   const [citySearch, setCitySearch] = useState('');
 
   const activeDraft = draftCipher ?? cipher;
@@ -268,16 +271,21 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
               {onExportWord && (
                 <button
                   type="button"
-                  onClick={
-                    isCipherLicensed
-                      ? onExportWord
-                      : () => onRequireCipherLicense?.('Скачивание пояснительной записки Word доступно после активации ключа расчёта по шифру.')
+                  onClick={onExportWord}
+                  title={
+                    isWordLicensed
+                      ? 'Оба ключа активны — скачивание Word (.docx) открыто'
+                      : 'Для скачивания Word (.docx) активируйте оба ключа: Шифр и Подвал'
                   }
                   className="px-4 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-950/50 transition flex items-center justify-center space-x-2 cursor-pointer"
                 >
                   <FileText className="w-4 h-4" />
                   <span>Скачать Word (.docx)</span>
-                  <Lock className="w-3.5 h-3.5 opacity-80" />
+                  {isWordLicensed ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5 opacity-80" />
+                  )}
                 </button>
               )}
             </div>
@@ -608,7 +616,7 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-300">
-                    Текущий шифр (<span className="font-mono text-white">{cipher.rawCipher}</span>) нельзя изменить. Толщину утеплителя можно подбирать на вкладках стены и покрытия.
+                    Текущий шифр (<span className="font-mono text-white">{cipher.rawCipher}</span>) закреплён за вашим ключом и не может быть изменён. Толщину утеплителя и пароизоляцию можно свободно изменять на вкладках стены, покрытия и подвала.
                   </p>
                 </div>
               </div>
