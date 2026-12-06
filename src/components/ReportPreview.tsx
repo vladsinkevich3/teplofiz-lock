@@ -330,21 +330,8 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
 
   const t_3days_092 = +((climate.t_coldest_day_092 + climate.t_coldest_5days_092) / 2).toFixed(1);
 
-  const hasWallCondensation = Boolean(
-    wall.condensationRisk ||
-    wall.unprotectedVariant?.condensationRisk ||
-    wall.protectedVariant
-  );
-
-  const hasRoofCondensation = Boolean(
-    roof.moistureCondensationRisk ||
-    roof.voidSection?.condensationRisk ||
-    roof.unprotectedVoidSection?.condensationRisk ||
-    roof.protectedVoidSection
-  );
-
-  const showWallDual = Boolean(wall.vaporBarrier) || (hasWallCondensation && Boolean(wall.unprotectedVariant));
-  const showRoofDual = Boolean(roof.vaporBarrier) || (hasRoofCondensation && Boolean(roof.unprotectedVoidSection));
+  const showWallDual = Boolean(wall.vaporBarrier && noVbCalc);
+  const showRoofDual = Boolean(roof.vaporBarrier && noVbCalc);
   const showBasementDual = Boolean(basement.vaporBarrier && noVbCalc);
 
   const buildRpSumExpr = (
@@ -391,7 +378,7 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
         ? hasVbPt
           ? `Вывод: При устройстве расчетного слоя пароизоляции во всех сечениях ${elementDesc} выполняется условие eₓ ≤ Eₓ — образование конденсата полностью исключено.`
           : `Вывод: Во всех расчетных сечениях ${elementDesc} выполняется условие eₓ ≤ Eₓ — конденсация водяного пара в толще конструкции отсутствует, устройство дополнительной пароизоляции не требуется.`
-        : `Вывод: В толще ${elementDesc} возникает зона возможной конденсации (eₓ ≥ Eₓ) — требуется применение пароизоляционного слоя с теплой стороны утеплителя (СП 2.04.01-2020 п. 10.6).`;
+        : `Вывод: В толще ${elementDesc} возникает зона возможной конденсации (eₓ ≥ Eₓ) — требуется самостоятельный ввод пароизоляционного слоя с теплой стороны утеплителя (СП 2.04.01-2020 п. 10.6; предпочтительно задать свою пароизоляцию).`;
     }
 
     return (
@@ -967,11 +954,26 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
             </>
           )}
 
-          <ReportFigure
-            svg={generateMoistureRegimeGraphSvg(calc, 'wall')}
-            caption={`Рисунок 2.2 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению наружной стены ${wall.construction.id}`}
-            testId="report-drawing-wall-graph"
-          />
+          {showWallDual && noVbCalc ? (
+            <div className="space-y-4">
+              <ReportFigure
+                svg={generateMoistureRegimeGraphSvg(noVbCalc, 'wall', 'БЕЗ пароизоляции')}
+                caption={`Рисунок 2.2а – График распределения температур t, давлений насыщенного E и водяного пара e по сечению наружной стены ${wall.construction.id} БЕЗ пароизоляции (Вариант 1${noVbCalc.wall.condensationRisk ? ', с зоной конденсации' : ''})`}
+                testId="report-drawing-wall-graph-no-vb"
+              />
+              <ReportFigure
+                svg={generateMoistureRegimeGraphSvg(calc, 'wall', 'С пароизоляцией')}
+                caption={`Рисунок 2.2б – График распределения температур t, давлений насыщенного E и водяного пара e по сечению наружной стены ${wall.construction.id} С пароизоляцией (Вариант 2${!wall.condensationRisk ? ', без конденсации' : ''})`}
+                testId="report-drawing-wall-graph"
+              />
+            </div>
+          ) : (
+            <ReportFigure
+              svg={generateMoistureRegimeGraphSvg(calc, 'wall')}
+              caption={`Рисунок 2.2 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению наружной стены ${wall.construction.id}`}
+              testId="report-drawing-wall-graph"
+            />
+          )}
         </GostSheet>
 
         {/* ================= ЛИСТЫ 6–7: РАЗДЕЛ 3 (ПОКРЫТИЕ / ЧЕРДАЧНОЕ ПЕРЕКРЫТИЕ — СЕЧЕНИЕ ПО ПУСТОТЕ) ================= */}
@@ -1187,11 +1189,26 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
             </>
           )}
 
-          <ReportFigure
-            svg={generateMoistureRegimeGraphSvg(calc, 'roof')}
-            caption={`Рисунок 3.2 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению ${roofTitleLabel} ${roof.construction.id} (сечение по пустоте)`}
-            testId="report-drawing-roof-graph"
-          />
+          {showRoofDual && noVbCalc ? (
+            <div className="space-y-4">
+              <ReportFigure
+                svg={generateMoistureRegimeGraphSvg(noVbCalc, 'roof', 'БЕЗ пароизоляции')}
+                caption={`Рисунок 3.2а – График распределения температур t, давлений насыщенного E и водяного пара e по сечению ${roofTitleLabel} ${roof.construction.id} БЕЗ пароизоляции (Вариант 1${noVbCalc.roof.moistureCondensationRisk ? ', с зоной конденсации' : ''})`}
+                testId="report-drawing-roof-graph-no-vb"
+              />
+              <ReportFigure
+                svg={generateMoistureRegimeGraphSvg(calc, 'roof', 'С пароизоляцией')}
+                caption={`Рисунок 3.2б – График распределения температур t, давлений насыщенного E и водяного пара e по сечению ${roofTitleLabel} ${roof.construction.id} С пароизоляцией (Вариант 2${!roof.moistureCondensationRisk ? ', без конденсации' : ''})`}
+                testId="report-drawing-roof-graph"
+              />
+            </div>
+          ) : (
+            <ReportFigure
+              svg={generateMoistureRegimeGraphSvg(calc, 'roof')}
+              caption={`Рисунок 3.2 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению ${roofTitleLabel} ${roof.construction.id} (сечение по пустоте)`}
+              testId="report-drawing-roof-graph"
+            />
+          )}
         </GostSheet>
 
         {/* ================= ЛИСТ 8: РАЗДЕЛ 4 (ТЕХНИЧЕСКОЕ ПОДПОЛЬЕ) ================= */}
@@ -1564,11 +1581,26 @@ export const ReportPreview: React.FC<ReportPreviewProps> = ({
                 </>
               )}
 
-              <ReportFigure
-                svg={generateMoistureRegimeGraphSvg(calc, 'basement')}
-                caption={`Рисунок 4.3 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению перекрытия ПТП (${basement.construction.id})`}
-                testId="report-drawing-basement-graph"
-              />
+              {showBasementDual && noVbCalc ? (
+                <div className="space-y-4">
+                  <ReportFigure
+                    svg={generateMoistureRegimeGraphSvg(noVbCalc, 'basement', 'БЕЗ пароизоляции')}
+                    caption={`Рисунок 4.3а – График распределения температур t, давлений насыщенного E и водяного пара e по сечению перекрытия ПТП (${basement.construction.id}) БЕЗ пароизоляции (Вариант 1${noVbCalc.basement.moistureCondensationRisk ? ', с зоной конденсации' : ''})`}
+                    testId="report-drawing-basement-graph-no-vb"
+                  />
+                  <ReportFigure
+                    svg={generateMoistureRegimeGraphSvg(calc, 'basement', 'С пароизоляцией')}
+                    caption={`Рисунок 4.3б – График распределения температур t, давлений насыщенного E и водяного пара e по сечению перекрытия ПТП (${basement.construction.id}) С пароизоляцией (Вариант 2${!basement.moistureCondensationRisk ? ', без конденсации' : ''})`}
+                    testId="report-drawing-basement-graph"
+                  />
+                </div>
+              ) : (
+                <ReportFigure
+                  svg={generateMoistureRegimeGraphSvg(calc, 'basement')}
+                  caption={`Рисунок 4.3 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению перекрытия ПТП (${basement.construction.id})`}
+                  testId="report-drawing-basement-graph"
+                />
+              )}
             </GostSheet>
           );
         })()}

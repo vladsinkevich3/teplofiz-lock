@@ -328,19 +328,6 @@ export async function buildCourseworkWordDocument(
     return blocks;
   };
 
-  const hasWallCondensation = Boolean(
-    wall.condensationRisk ||
-    wall.unprotectedVariant?.condensationRisk ||
-    wall.protectedVariant
-  );
-
-  const hasRoofCondensation = Boolean(
-    roof.moistureCondensationRisk ||
-    roof.voidSection?.condensationRisk ||
-    roof.unprotectedVoidSection?.condensationRisk ||
-    roof.protectedVoidSection
-  );
-
   // Сопутствующий расчёт БЕЗ пароизоляции — формируется при наличии пароизоляции хотя бы в одной конструкции
   const noVbCalc: FullCourseworkCalculation | null =
     wall.vaporBarrier || roof.vaporBarrier || basement.vaporBarrier
@@ -355,8 +342,8 @@ export async function buildCourseworkWordDocument(
         })
       : null;
 
-  const showWallDual = Boolean(wall.vaporBarrier) || (hasWallCondensation && Boolean(wall.unprotectedVariant));
-  const showRoofDual = Boolean(roof.vaporBarrier) || (hasRoofCondensation && Boolean(roof.unprotectedVoidSection));
+  const showWallDual = Boolean(wall.vaporBarrier && noVbCalc);
+  const showRoofDual = Boolean(roof.vaporBarrier && noVbCalc);
   const showBasementDual = Boolean(basement.vaporBarrier && noVbCalc);
 
   const makeProfileWordTable = (
@@ -383,7 +370,7 @@ export async function buildCourseworkWordDocument(
         ? hasVbPt
           ? `Вывод: При наличии расчетного слоя пароизоляции во всех сечениях ${elementDesc} выполняется условие e_x ≤ E_x — образование конденсата полностью исключено.`
           : `Вывод: Во всех расчетных сечениях ${elementDesc} выполняется условие e_x ≤ E_x — конденсация водяного пара в толще конструкции отсутствует, устройство дополнительной пароизоляции не требуется.`
-        : `Вывод: В толще ${elementDesc} возникает зона возможной конденсации (e_x ≥ E_x) — требуется устройство расчетного пароизоляционного слоя с теплой стороны утеплителя (СП 2.04.01-2020 п. 10.6).`;
+        : `Вывод: В толще ${elementDesc} возникает зона возможной конденсации (e_x ≥ E_x) — требуется самостоятельный ввод пароизоляционного слоя с теплой стороны утеплителя (СП 2.04.01-2020 п. 10.6; предпочтительно задать свою пароизоляцию).`;
     }
 
     return [
@@ -918,12 +905,27 @@ export async function buildCourseworkWordDocument(
             'single'
           ),
         ]),
-    ...(await makeDrawingBlocks(
-      generateMoistureRegimeGraphSvg(calc, 'wall'),
-      `Рисунок 2.2 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению наружной стены ${wall.construction.id}`,
-      760,
-      430
-    ))
+    ...(showWallDual && noVbCalc
+      ? [
+          ...(await makeDrawingBlocks(
+            generateMoistureRegimeGraphSvg(noVbCalc, 'wall', 'БЕЗ пароизоляции'),
+            `Рисунок 2.2а – График распределения температур t, давлений насыщенного E и водяного пара e по сечению наружной стены ${wall.construction.id} БЕЗ пароизоляции (Вариант 1${noVbCalc.wall.condensationRisk ? ', с зоной конденсации' : ''})`,
+            760,
+            430
+          )),
+          ...(await makeDrawingBlocks(
+            generateMoistureRegimeGraphSvg(calc, 'wall', 'С пароизоляцией'),
+            `Рисунок 2.2б – График распределения температур t, давлений насыщенного E и водяного пара e по сечению наружной стены ${wall.construction.id} С пароизоляцией (Вариант 2${!wall.condensationRisk ? ', без конденсации' : ''})`,
+            760,
+            430
+          )),
+        ]
+      : await makeDrawingBlocks(
+          generateMoistureRegimeGraphSvg(calc, 'wall'),
+          `Рисунок 2.2 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению наружной стены ${wall.construction.id}`,
+          760,
+          430
+        ))
   );
 
   // =========================================================================
@@ -1113,12 +1115,27 @@ export async function buildCourseworkWordDocument(
             'single'
           ),
         ]),
-    ...(await makeDrawingBlocks(
-      generateMoistureRegimeGraphSvg(calc, 'roof'),
-      `Рисунок 3.2 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению покрытия ${roof.construction.id} (сечение по пустоте)`,
-      760,
-      430
-    ))
+    ...(showRoofDual && noVbCalc
+      ? [
+          ...(await makeDrawingBlocks(
+            generateMoistureRegimeGraphSvg(noVbCalc, 'roof', 'БЕЗ пароизоляции'),
+            `Рисунок 3.2а – График распределения температур t, давлений насыщенного E и водяного пара e по сечению покрытия ${roof.construction.id} БЕЗ пароизоляции (Вариант 1${noVbCalc.roof.moistureCondensationRisk ? ', с зоной конденсации' : ''})`,
+            760,
+            430
+          )),
+          ...(await makeDrawingBlocks(
+            generateMoistureRegimeGraphSvg(calc, 'roof', 'С пароизоляцией'),
+            `Рисунок 3.2б – График распределения температур t, давлений насыщенного E и водяного пара e по сечению покрытия ${roof.construction.id} С пароизоляцией (Вариант 2${!roof.moistureCondensationRisk ? ', без конденсации' : ''})`,
+            760,
+            430
+          )),
+        ]
+      : await makeDrawingBlocks(
+          generateMoistureRegimeGraphSvg(calc, 'roof'),
+          `Рисунок 3.2 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению покрытия ${roof.construction.id} (сечение по пустоте)`,
+          760,
+          430
+        ))
   );
 
   // =========================================================================
@@ -1450,12 +1467,27 @@ export async function buildCourseworkWordDocument(
             'single'
           ),
         ]),
-    ...(await makeDrawingBlocks(
-      generateMoistureRegimeGraphSvg(calc, 'basement'),
-      `Рисунок 4.3 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению перекрытия ПТП (${basement.construction.id})`,
-      760,
-      430
-    ))
+    ...(showBasementDual && noVbCalc
+      ? [
+          ...(await makeDrawingBlocks(
+            generateMoistureRegimeGraphSvg(noVbCalc, 'basement', 'БЕЗ пароизоляции'),
+            `Рисунок 4.3а – График распределения температур t, давлений насыщенного E и водяного пара e по сечению перекрытия ПТП (${basement.construction.id}) БЕЗ пароизоляции (Вариант 1${noVbCalc.basement.moistureCondensationRisk ? ', с зоной конденсации' : ''})`,
+            760,
+            430
+          )),
+          ...(await makeDrawingBlocks(
+            generateMoistureRegimeGraphSvg(calc, 'basement', 'С пароизоляцией'),
+            `Рисунок 4.3б – График распределения температур t, давлений насыщенного E и водяного пара e по сечению перекрытия ПТП (${basement.construction.id}) С пароизоляцией (Вариант 2${!basement.moistureCondensationRisk ? ', без конденсации' : ''})`,
+            760,
+            430
+          )),
+        ]
+      : await makeDrawingBlocks(
+          generateMoistureRegimeGraphSvg(calc, 'basement'),
+          `Рисунок 4.3 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению перекрытия ПТП (${basement.construction.id})`,
+          760,
+          430
+        ))
   );
 
   // =========================================================================

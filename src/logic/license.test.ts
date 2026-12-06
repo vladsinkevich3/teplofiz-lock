@@ -193,8 +193,9 @@ test('Админ-пара ключей: формат, перекрёстная �
 });
 
 test('Пароль скрытой админ-вкладки и доступ к Word по обоим ключам', () => {
-  assert.equal(verifyAdminPanelPassword('Vl123654'), true);
-  assert.equal(verifyAdminPanelPassword('vl123654'), false);
+  assert.equal(verifyAdminPanelPassword('Vl192837465'), true);
+  assert.equal(verifyAdminPanelPassword('vl192837465'), false);
+  assert.equal(verifyAdminPanelPassword('Vl123654'), false);
   assert.equal(verifyAdminPanelPassword('V123654'), false);
   assert.equal(verifyAdminPanelPassword(''), false);
 

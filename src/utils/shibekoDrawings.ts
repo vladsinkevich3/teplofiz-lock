@@ -825,7 +825,8 @@ export function generateBuildingAirflowDrawingSvg(calc: FullCourseworkCalculatio
  */
 export function generateMoistureRegimeGraphSvg(
   calc: FullCourseworkCalculation,
-  target: 'wall' | 'roof' | 'basement'
+  target: 'wall' | 'roof' | 'basement',
+  titleSuffix?: string
 ): string {
   const W = 760;
   const H = 436;
@@ -893,6 +894,10 @@ export function generateMoistureRegimeGraphSvg(
       ),
       isVb: l.isVaporBarrier,
     }));
+  }
+
+  if (titleSuffix) {
+    title = `${title} — ${titleSuffix}`;
   }
 
   // Рабочие точки сечений (без строк наружного/внутреннего воздуха)

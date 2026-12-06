@@ -206,8 +206,8 @@ const LOCAL_ADMIN_LICENSES_KEY = 'teplofiz_admin_local_licenses_v1';
 
 const LICENSE_CHANGE_EVENT = 'teplofiz_license_changed';
 
-/** Пароль скрытой вкладки администратора лицензий (SHA-256 от "Vl123654" + проверка без пробелов) */
-const ADMIN_PANEL_PASSWORD_PLAIN = 'Vl123654';
+/** Пароль скрытой вкладки администратора лицензий (чувствителен к регистру) */
+const ADMIN_PANEL_PASSWORD_PLAIN = 'Vl192837465';
 
 export function verifyAdminPanelPassword(input: string): boolean {
   return input === ADMIN_PANEL_PASSWORD_PLAIN;

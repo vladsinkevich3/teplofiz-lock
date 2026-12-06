@@ -107,14 +107,36 @@ test('Расчет эталонного варианта (Гродно, С11-П3
   assert.ok(result.wall.tau_v_min > result.wall.dew_point);
   assert.equal(result.wall.isCompliant, true);
 
-  // 4. Покрытие П3
+  // 4. Покрытие П3 (пароизоляция НЕ добавляется автоматически — пользователь вводит её сам)
   assert.equal(result.roof.hollowCore.R_slab, 0.175);
   assert.equal(result.roof.R_required, 6.6);
   assert.equal(result.roof.delta_insulation_adopted, 0.27);
   assert.ok(result.roof.R_total >= 6.6);
-  assert.equal(result.roof.vaporBarrierAdded, true);
-  assert.equal(result.roof.moistureCondensationRisk, false);
-  assert.equal(result.roof.isCompliant, true);
+  assert.equal(result.roof.vaporBarrierAdded, false);
+  assert.equal(result.roof.moistureCondensationRisk, true);
+  const roofWithManualVb = calculateCoursework({
+    ...DEFAULT_CIPHER,
+    overrides: {
+      roofVaporBarrier: {
+        materialId: 'custom',
+        thicknessMm: 0.2,
+        placement: 'before_insulation',
+        custom: {
+          name: 'Своя пароизоляция',
+          thicknessMm: 0.2,
+          inputMode: 'rp',
+          R_p: 25,
+          mu: 0.000008,
+          lambda: 0.17,
+          s: 3.5,
+          density: 920,
+        },
+      },
+    },
+  });
+  assert.equal(roofWithManualVb.roof.vaporBarrierAdded, true);
+  assert.equal(roofWithManualVb.roof.moistureCondensationRisk, false);
+  assert.equal(roofWithManualVb.roof.isCompliant, true);
 
   // 5. Подполье ПТП10
   assert.equal(result.basement.delta_insulation_adopted, 0);

@@ -11,7 +11,8 @@ import {
   parseTaskCipher,
   formatCipherString,
 } from '../logic/decodeCipher';
-import { CITIES_DATA } from '../data/climate';
+import { CITIES_DATA, getCityClimate } from '../data/climate';
+import { getSaturatedVaporPressure, getDewPoint } from '../data/normative';
 import { WALL_CONSTRUCTIONS } from '../data/constructions';
 import { ROOF_CONSTRUCTIONS } from '../data/constructions';
 import { BASEMENT_CONSTRUCTIONS } from '../data/constructions';
@@ -58,6 +59,18 @@ function getCipherSignature(c: DecodedCipher): string {
     windowCode: c.windowCode,
     operatingConditionMode: c.overrides?.operatingConditionMode ?? 'auto',
     operatingConditionOverride: c.overrides?.operatingConditionOverride ?? null,
+    basementOperatingConditionMode: c.overrides?.basementOperatingConditionMode ?? 'auto',
+    t_coldest_5days_092: c.overrides?.t_coldest_5days_092 ?? null,
+    t_coldest_day_092: c.overrides?.t_coldest_day_092 ?? null,
+    t_coldest_day_098: c.overrides?.t_coldest_day_098 ?? null,
+    t_heating_period: c.overrides?.t_heating_period ?? null,
+    duration_heating_period: c.overrides?.duration_heating_period ?? null,
+    rh_heating_period: c.overrides?.rh_heating_period ?? null,
+    wind_speed_winter: c.overrides?.wind_speed_winter ?? null,
+    designTemperatureMode: c.overrides?.designTemperatureMode ?? 'auto',
+    customDesignTemp: c.overrides?.customDesignTemp ?? null,
+    t_indoor: c.overrides?.t_indoor ?? null,
+    phi_indoor: c.overrides?.phi_indoor ?? null,
     rawCipher: c.rawCipher.trim(),
   });
 }
@@ -654,8 +667,8 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
                 </div>
                 <p className="text-[11px] text-slate-400">
                   Без нажатия кнопки «Рассчитать» расчёты во всех разделах не изменятся.{' '}
-                  <span className="text-amber-300/90 font-medium">
-                    После нажатия «Рассчитать» шифр будет зафиксирован и изменить его будет нельзя.
+                  <span className="text-amber-300 font-semibold">
+                    Перед нажатием ВНИМАТЕЛЬНО проверьте все параметры (шифр, климат и микроклимат ниже) — после расчёта шифр будет зафиксирован.
                   </span>
                 </p>
               </div>
@@ -962,7 +975,17 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
             onChange={(e) => {
               const city = e.target.value;
               const nextOverrides = activeDraft.overrides
-                ? { ...activeDraft.overrides, windowTerrainType: undefined }
+                ? {
+                    ...activeDraft.overrides,
+                    windowTerrainType: undefined,
+                    t_coldest_5days_092: undefined,
+                    t_coldest_day_092: undefined,
+                    t_coldest_day_098: undefined,
+                    t_heating_period: undefined,
+                    duration_heating_period: undefined,
+                    rh_heating_period: undefined,
+                    wind_speed_winter: undefined,
+                  }
                 : undefined;
               const next = { ...activeDraft, cityCode: city, overrides: nextOverrides };
               next.rawCipher = formatCipherString(next);
@@ -1373,60 +1396,332 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
         </div>
       )}
 
-      {/* Сводная климатическая и нормативная карточка */}
-      <div className="bg-slate-900/40 border border-slate-800/80 rounded-2xl p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <h3 className="text-sm font-semibold text-white flex items-center space-x-2">
-            <Thermometer className="w-4 h-4 text-blue-400" />
-            <span>Сводные параметры микроклимата и нормативные требования</span>
-          </h3>
-          {hasPendingChanges && (
-            <span className="text-[11px] text-slate-400 font-mono">
-              Отображаются данные текущего расчёта ({cipher.cityCode}, {cipher.wallCode})
-            </span>
-          )}
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
-          <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800/60">
-            <span className="text-slate-400 block">tх.5 / tх.3 (0.92)</span>
-            <span className="text-sm font-bold text-white">
-              {calc.climate.t_coldest_5days_092}° / {+((calc.climate.t_coldest_day_092 + calc.climate.t_coldest_5days_092) / 2).toFixed(1)}°
-            </span>
-            <span className="text-[10px] text-slate-500 block">D &gt; 7 / 4 &lt; D ≤ 7</span>
+      {/* Интерактивный редактор климата и микроклимата прямо на первой странице */}
+      {(() => {
+        const draftOv = activeDraft.overrides || {};
+        const baseCity = getCityClimate(activeDraft.cityCode || 'Г27');
+        const baseBType = BUILDING_TYPES[draftBuildingTypeId] ?? BUILDING_TYPES['residential'];
+
+        const valT5 = draftOv.t_coldest_5days_092 ?? baseCity.t_coldest_5days_092;
+        const valTd92 = draftOv.t_coldest_day_092 ?? baseCity.t_coldest_day_092;
+        const valTd98 = draftOv.t_coldest_day_098 ?? baseCity.t_coldest_day_098;
+        const valT3 = +((valTd92 + valT5) / 2).toFixed(1);
+        const valWind = draftOv.wind_speed_winter ?? baseCity.wind_speed_winter;
+        const valTHeat = draftOv.t_heating_period ?? baseCity.t_heating_period;
+        const valZHeat = draftOv.duration_heating_period ?? baseCity.duration_heating_period;
+        const valRhHeat = draftOv.rh_heating_period ?? baseCity.rh_heating_period;
+
+        const valTv = draftOv.t_indoor ?? baseBType.default_t_v;
+        const valPhiv = draftOv.phi_indoor ?? baseBType.default_phi_v;
+        const previewEv = getSaturatedVaporPressure(valTv);
+        const previewev = +((valPhiv / 100) * previewEv).toFixed(2);
+        const previewDew = getDewPoint(previewev);
+        const previewDd = Math.round((valTv - valTHeat) * valZHeat);
+
+        const hasClimateOv =
+          draftOv.t_coldest_5days_092 !== undefined ||
+          draftOv.t_coldest_day_092 !== undefined ||
+          draftOv.t_coldest_day_098 !== undefined ||
+          draftOv.wind_speed_winter !== undefined ||
+          draftOv.t_heating_period !== undefined ||
+          draftOv.duration_heating_period !== undefined ||
+          draftOv.rh_heating_period !== undefined;
+
+        const hasMicroOv =
+          draftOv.t_indoor !== undefined ||
+          draftOv.phi_indoor !== undefined ||
+          (draftOv.basementOperatingConditionMode !== undefined &&
+            draftOv.basementOperatingConditionMode !== 'auto');
+
+        const patchClimateMicro = (patch: Partial<NonNullable<DecodedCipher['overrides']>>) => {
+          guardAction(
+            'Для изменения параметров климата и микроклимата активируйте ключ расчёта по шифру.',
+            () => {
+              const nextOv: Record<string, unknown> = { ...(activeDraft.overrides || {}) };
+              for (const [k, v] of Object.entries(patch)) {
+                if (v === undefined || v === null || (typeof v === 'number' && isNaN(v))) {
+                  delete nextOv[k];
+                } else {
+                  nextOv[k] = v;
+                }
+              }
+              updateDraft({
+                ...activeDraft,
+                overrides: Object.keys(nextOv).length > 0 ? nextOv : undefined,
+              });
+            }
+          );
+        };
+
+        return (
+          <div
+            data-testid="task-climate-microclimate-card"
+            className={`bg-slate-900/60 border rounded-2xl p-5 space-y-4 transition ${
+              !isCipherLicensed
+                ? 'border-amber-500/30'
+                : isCipherLocked
+                ? 'border-emerald-700/40'
+                : 'border-slate-800'
+            }`}
+            onClick={
+              !isCipherLicensed
+                ? () =>
+                    guardAction(
+                      'Для изменения параметров климата и микроклимата активируйте ключ расчёта по шифру.',
+                      () => {}
+                    )
+                : undefined
+            }
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2 flex-wrap">
+                  <Thermometer className="w-4 h-4 text-blue-400 shrink-0" />
+                  <span>Параметры климата и микроклимата (г. {baseCity.name} / {baseBType.codeName})</span>
+                  {!isCipherEditable && (
+                    <Lock className={`w-3.5 h-3.5 ${!isCipherLicensed ? 'text-amber-400' : 'text-emerald-400'}`} />
+                  )}
+                  {(hasClimateOv || hasMicroOv) && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-700/50">
+                      изменено вручную
+                    </span>
+                  )}
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  {isCipherEditable
+                    ? 'Проверьте и при необходимости скорректируйте значения по вашему заданию прямо здесь, затем нажмите «Рассчитать».'
+                    : isCipherLocked
+                    ? 'Зафиксировано вместе с расчётом. При необходимости корректировки обратитесь к администратору.'
+                    : 'Активируйте ключ на шифр, чтобы редактировать параметры климата и микроклимата.'}
+                </p>
+              </div>
+              {isCipherEditable && (hasClimateOv || hasMicroOv) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    patchClimateMicro({
+                      t_coldest_5days_092: undefined,
+                      t_coldest_day_092: undefined,
+                      t_coldest_day_098: undefined,
+                      wind_speed_winter: undefined,
+                      t_heating_period: undefined,
+                      duration_heating_period: undefined,
+                      rh_heating_period: undefined,
+                      t_indoor: undefined,
+                      phi_indoor: undefined,
+                      basementOperatingConditionMode: undefined,
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-medium flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Сбросить к нормативным</span>
+                </button>
+              )}
+            </div>
+
+            {/* Наружный климат */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-sky-300 flex items-center justify-between">
+                <span>Наружный климат района строительства (СП 2.04.01-2020)</span>
+                <span className="font-mono text-slate-500 normal-case">МС: {baseCity.nearestStation}</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 text-xs font-mono">
+                <div className="bg-slate-950/70 p-2.5 rounded-xl border border-slate-800 space-y-1">
+                  <label className="text-[10px] font-sans text-slate-400 block">tх.5 (0.92), °C</label>
+                  <NumericInput
+                    allowEmpty
+                    disabled={!isCipherEditable}
+                    data-testid="task-climate-t5"
+                    value={valT5}
+                    onChange={(v) => patchClimateMicro({ t_coldest_5days_092: v })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white text-xs outline-none focus:border-blue-500 disabled:opacity-70 disabled:cursor-not-allowed"
+                  />
+                  <span className="text-[9px] font-sans text-slate-500 block">D &gt; 7</span>
+                </div>
+                <div className="bg-slate-950/70 p-2.5 rounded-xl border border-slate-800 space-y-1">
+                  <label className="text-[10px] font-sans text-slate-400 block">tх.с (0.92), °C</label>
+                  <NumericInput
+                    allowEmpty
+                    disabled={!isCipherEditable}
+                    data-testid="task-climate-td92"
+                    value={valTd92}
+                    onChange={(v) => patchClimateMicro({ t_coldest_day_092: v })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white text-xs outline-none focus:border-blue-500 disabled:opacity-70 disabled:cursor-not-allowed"
+                  />
+                  <span className="text-[9px] font-sans text-slate-500 block">1.5&lt;D≤4</span>
+                </div>
+                <div className="bg-slate-950/70 p-2.5 rounded-xl border border-slate-800 space-y-1">
+                  <label className="text-[10px] font-sans text-slate-400 block">tх.с (0.98), °C</label>
+                  <NumericInput
+                    allowEmpty
+                    disabled={!isCipherEditable}
+                    data-testid="task-climate-td98"
+                    value={valTd98}
+                    onChange={(v) => patchClimateMicro({ t_coldest_day_098: v })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white text-xs outline-none focus:border-blue-500 disabled:opacity-70 disabled:cursor-not-allowed"
+                  />
+                  <span className="text-[9px] font-sans text-slate-500 block">D ≤ 1.5</span>
+                </div>
+                <div className="bg-slate-950/40 p-2.5 rounded-xl border border-slate-800/70 space-y-1">
+                  <span className="text-[10px] font-sans text-slate-400 block">tх.3 (авто), °C</span>
+                  <div className="px-2 py-1 rounded-lg bg-slate-900/60 border border-slate-800 text-amber-300 font-bold text-xs">
+                    {valT3} °C
+                  </div>
+                  <span className="text-[9px] font-sans text-slate-500 block">4&lt;D≤7</span>
+                </div>
+                <div className="bg-slate-950/70 p-2.5 rounded-xl border border-slate-800 space-y-1">
+                  <label className="text-[10px] font-sans text-slate-400 block">tн.от, °C</label>
+                  <NumericInput
+                    allowEmpty
+                    disabled={!isCipherEditable}
+                    data-testid="task-climate-theat"
+                    value={valTHeat}
+                    onChange={(v) => patchClimateMicro({ t_heating_period: v })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white text-xs outline-none focus:border-blue-500 disabled:opacity-70 disabled:cursor-not-allowed"
+                  />
+                  <span className="text-[9px] font-sans text-slate-500 block">Ср. отоп.</span>
+                </div>
+                <div className="bg-slate-950/70 p-2.5 rounded-xl border border-slate-800 space-y-1">
+                  <label className="text-[10px] font-sans text-slate-400 block">zот, сут</label>
+                  <NumericInput
+                    allowEmpty
+                    integer
+                    min={1}
+                    max={365}
+                    disabled={!isCipherEditable}
+                    data-testid="task-climate-zheat"
+                    value={valZHeat}
+                    onChange={(v) => patchClimateMicro({ duration_heating_period: v })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white text-xs outline-none focus:border-blue-500 disabled:opacity-70 disabled:cursor-not-allowed"
+                  />
+                  <span className="text-[9px] font-sans text-slate-500 block">Длит. отоп.</span>
+                </div>
+                <div className="bg-slate-950/70 p-2.5 rounded-xl border border-slate-800 space-y-1">
+                  <label className="text-[10px] font-sans text-slate-400 block">φн.от, %</label>
+                  <NumericInput
+                    allowEmpty
+                    integer
+                    min={1}
+                    max={100}
+                    disabled={!isCipherEditable}
+                    data-testid="task-climate-rhheat"
+                    value={valRhHeat}
+                    onChange={(v) => patchClimateMicro({ rh_heating_period: v })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white text-xs outline-none focus:border-blue-500 disabled:opacity-70 disabled:cursor-not-allowed"
+                  />
+                  <span className="text-[9px] font-sans text-slate-500 block">Влажн. нар.</span>
+                </div>
+                <div className="bg-slate-950/70 p-2.5 rounded-xl border border-slate-800 space-y-1">
+                  <label className="text-[10px] font-sans text-slate-400 block">Ветер vср, м/с</label>
+                  <NumericInput
+                    allowEmpty
+                    min={0}
+                    max={30}
+                    disabled={!isCipherEditable}
+                    data-testid="task-climate-wind"
+                    value={valWind}
+                    onChange={(v) => patchClimateMicro({ wind_speed_winter: v })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white text-xs outline-none focus:border-blue-500 disabled:opacity-70 disabled:cursor-not-allowed"
+                  />
+                  <span className="text-[9px] font-sans text-slate-500 block">Январь</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Внутренний микроклимат */}
+            <div className="space-y-2 pt-2 border-t border-slate-800/70">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">
+                Внутренний микроклимат помещения
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+                <div className="bg-slate-950/70 p-2.5 rounded-xl border border-cyan-800/40 space-y-1 font-mono">
+                  <label className="text-[10px] font-sans text-slate-300 block">Температура tв, °C</label>
+                  <NumericInput
+                    allowEmpty
+                    min={-10}
+                    max={50}
+                    disabled={!isCipherEditable}
+                    data-testid="task-micro-tv"
+                    value={valTv}
+                    onChange={(v) => patchClimateMicro({ t_indoor: v })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white text-xs outline-none focus:border-cyan-500 disabled:opacity-70 disabled:cursor-not-allowed"
+                  />
+                  <span className="text-[9px] font-sans text-slate-500 block">
+                    норма: {baseBType.default_t_v} °C
+                  </span>
+                </div>
+                <div className="bg-slate-950/70 p-2.5 rounded-xl border border-cyan-800/40 space-y-1 font-mono">
+                  <label className="text-[10px] font-sans text-slate-300 block">Влажность φв, %</label>
+                  <NumericInput
+                    allowEmpty
+                    min={5}
+                    max={100}
+                    disabled={!isCipherEditable}
+                    data-testid="task-micro-phiv"
+                    value={valPhiv}
+                    onChange={(v) => patchClimateMicro({ phi_indoor: v })}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white text-xs outline-none focus:border-cyan-500 disabled:opacity-70 disabled:cursor-not-allowed"
+                  />
+                  <span className="text-[9px] font-sans text-slate-500 block">
+                    норма: {baseBType.default_phi_v}%
+                  </span>
+                </div>
+                <div className="bg-slate-950/70 p-2.5 rounded-xl border border-slate-800 space-y-1">
+                  <span className="text-[10px] text-teal-300 block">Условия ПТП (прим. 5.2)</span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['auto', 'A', 'B'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        disabled={!isCipherEditable}
+                        onClick={() =>
+                          patchClimateMicro({
+                            basementOperatingConditionMode: m === 'auto' ? undefined : m,
+                          })
+                        }
+                        className={`py-1 rounded text-[10px] font-semibold border transition ${
+                          !isCipherEditable ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+                        } ${
+                          (draftOv.basementOperatingConditionMode ?? 'auto') === m
+                            ? 'bg-teal-600 text-white border-teal-500'
+                            : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                        }`}
+                      >
+                        {m === 'auto' ? 'Авто' : m === 'A' ? 'А' : 'Б'}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="text-[9px] text-slate-500 block">λ утеплителя ПТП</span>
+                </div>
+                <div className="bg-slate-950/50 p-2.5 rounded-xl border border-cyan-800/40">
+                  <span className="text-[10px] text-slate-400 block">Насыщ. пар Eв / eв</span>
+                  <span className="text-sm font-bold text-cyan-300 font-mono block mt-1">
+                    {previewEv} / {previewev} Па
+                  </span>
+                  <span className="text-[9px] text-slate-500 block">
+                    tв={valTv}°C, φв={valPhiv}%
+                  </span>
+                </div>
+                <div className="bg-slate-950/50 p-2.5 rounded-xl border border-slate-800/60">
+                  <span className="text-[10px] text-slate-400 block">Точка росы tр</span>
+                  <span className="text-sm font-bold text-emerald-400 font-mono block mt-1">
+                    {previewDew} °C
+                  </span>
+                  <span className="text-[9px] text-slate-500 block">Табл. Е.1 СП</span>
+                </div>
+                <div className="bg-slate-950/50 p-2.5 rounded-xl border border-slate-800/60">
+                  <span className="text-[10px] text-slate-400 block">ГСОП (Dd)</span>
+                  <span className="text-sm font-bold text-white font-mono block mt-1">
+                    {previewDd} °C·сут
+                  </span>
+                  <span className="text-[9px] text-slate-500 block">(tв − tн.от)·zот</span>
+                </div>
+              </div>
+            </div>
           </div>
-          <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800/60">
-            <span className="text-slate-400 block">tх.с (0.92 / 0.98)</span>
-            <span className="text-sm font-bold text-white">
-              {calc.climate.t_coldest_day_092}° / {calc.climate.t_coldest_day_098}°
-            </span>
-            <span className="text-[10px] text-slate-500 block">1.5 &lt; D ≤ 4 / D ≤ 1.5</span>
-          </div>
-          <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800/60">
-            <span className="text-slate-400 block">Ветер vср</span>
-            <span className="text-sm font-bold text-white">{calc.climate.wind_speed_winter} м/с</span>
-            <span className="text-[10px] text-slate-500 block">Зимний период</span>
-          </div>
-          <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800/60">
-            <span className="text-slate-400 block">tн.от / zот</span>
-            <span className="text-sm font-bold text-white">{calc.climate.t_heating_period} °C / {calc.climate.duration_heating_period} дн</span>
-            <span className="text-[10px] text-slate-500 block">Отопит. период</span>
-          </div>
-          <div className="bg-slate-950/60 p-3 rounded-xl border border-cyan-800/60">
-            <span className="text-slate-400 block">Насыщ. пар Eв(tв) / eв</span>
-            <span className="text-sm font-bold text-cyan-300 font-mono">
-              {calc.internalConditions.E_v} / {calc.internalConditions.e_v} Па
-            </span>
-            <span className="text-[10px] text-slate-400 block">
-              при tв={calc.internalConditions.t_v}°C, φв={calc.internalConditions.phi_v}%
-            </span>
-          </div>
-          <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800/60">
-            <span className="text-slate-400 block">Точка росы tр</span>
-            <span className="text-sm font-bold text-emerald-400 font-mono">{calc.internalConditions.dew_point} °C</span>
-            <span className="text-[10px] text-slate-500 block">По eв = {calc.internalConditions.e_v} Па (Табл. Е.1)</span>
-          </div>
-        </div>
-      </div>
+        );
+      })()}
     </div>
   );
 };

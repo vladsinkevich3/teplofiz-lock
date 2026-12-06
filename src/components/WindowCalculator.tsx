@@ -303,10 +303,13 @@ export const WindowCalculator: React.FC<WindowCalculatorProps> = ({
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center space-x-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Compass className="w-4 h-4 text-blue-400" />
               <span className="text-xs font-semibold text-white uppercase tracking-wider">
                 Исходные параметры расчета воздухопроницаемости (СН 2.01.05-2019 и Приложение М)
+              </span>
+              <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-700/50">
+                Доступно для правки всегда
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono text-slate-300 pt-1">

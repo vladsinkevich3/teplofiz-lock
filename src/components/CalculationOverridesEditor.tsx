@@ -28,7 +28,7 @@ import {
   normalizeBasementNetworks,
 } from '../logic/basementThermalBalance';
 import { getCityClimate } from '../data/climate';
-import { BUILDING_TYPES } from '../data/buildingTypes';
+import { BUILDING_TYPES, BuildingTypeId } from '../data/buildingTypes';
 import {
   MATERIALS,
   MATERIAL_CATEGORY_ORDER,
@@ -43,6 +43,8 @@ interface CalculationOverridesEditorProps {
   cipher: DecodedCipher;
   calc: FullCourseworkCalculation;
   onUpdateCipher: (updated: DecodedCipher) => void;
+  /** Режим администратора: открывает послойный состав без пароля и разрешает менять тип здания */
+  isAdminMode?: boolean;
 }
 
 type EditorTab = 'insulation' | 'layers' | 'slab' | 'climate' | 'microclimate' | 'engineering';
@@ -66,6 +68,7 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
   cipher,
   calc,
   onUpdateCipher,
+  isAdminMode = false,
 }) => {
   const [activeTab, setActiveTab] = useState<EditorTab>('insulation');
   const [selectedLayersTarget, setSelectedLayersTarget] = useState<'wall' | 'roof' | 'basement'>('wall');
@@ -76,6 +79,7 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
 
   if (!isOpen) return null;
 
+  const effectiveLayersUnlocked = isAdminMode || isLayersUnlocked;
   const currentOverrides = cipher.overrides || {};
   const baseClimate = getCityClimate(cipher.cityCode || 'Г27');
 
@@ -455,13 +459,13 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
                 : 'text-slate-400 hover:text-slate-200'
             }`}
           >
-            {isLayersUnlocked ? (
+            {effectiveLayersUnlocked ? (
               <Settings className="w-3.5 h-3.5 text-emerald-400" />
             ) : (
               <Lock className="w-3.5 h-3.5 text-amber-400" />
             )}
             <span>2. Послойный состав</span>
-            {!isLayersUnlocked && (
+            {!effectiveLayersUnlocked && (
               <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 px-1.5 py-0.2 rounded font-mono">
                 пароль
               </span>
@@ -764,7 +768,7 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
 
           {/* TAB 2: Послойный состав конструкций (защищен паролем V123654) */}
           {activeTab === 'layers' && (
-            !isLayersUnlocked ? (
+            !effectiveLayersUnlocked ? (
               <div
                 data-testid="layers-password-screen"
                 className="max-w-md mx-auto my-8 p-6 sm:p-8 bg-slate-950/90 border border-slate-800 rounded-2xl shadow-2xl text-center space-y-4"
@@ -1393,16 +1397,45 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
                   <div>
                     <label className="text-[11px] font-semibold text-slate-300 flex items-center justify-between mb-1">
                       <span>Нормативный тип здания:</span>
-                      <span className="text-[10px] text-amber-400 flex items-center gap-1 font-normal">
-                        <Lock className="w-3 h-3" />
-                        <span>Фиксирован заданием</span>
-                      </span>
+                      {isAdminMode ? (
+                        <span className="text-[10px] text-indigo-300 font-medium">
+                          Режим админа
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-amber-400 flex items-center gap-1 font-normal">
+                          <Lock className="w-3 h-3" />
+                          <span>Фиксирован заданием</span>
+                        </span>
+                      )}
                     </label>
                     <select
                       value={calc.internalConditions.buildingTypeId}
-                      disabled
-                      aria-label="Нормативный тип здания (заблокирован от изменения)"
-                      className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-slate-400 text-xs outline-none cursor-not-allowed opacity-80"
+                      disabled={!isAdminMode}
+                      onChange={(e) => {
+                        if (!isAdminMode) return;
+                        const nextId = e.target.value as BuildingTypeId;
+                        const bt = BUILDING_TYPES[nextId];
+                        if (!bt) return;
+                        onUpdateCipher({
+                          ...cipher,
+                          buildingTypeId: nextId,
+                          buildingType: bt.codeName,
+                          overrides: {
+                            ...currentOverrides,
+                            buildingTypeId: nextId,
+                          },
+                        });
+                      }}
+                      aria-label={
+                        isAdminMode
+                          ? 'Нормативный тип здания'
+                          : 'Нормативный тип здания (заблокирован от изменения)'
+                      }
+                      className={
+                        isAdminMode
+                          ? 'w-full bg-slate-900 border border-indigo-500/50 rounded-lg px-3 py-2 text-white text-xs outline-none focus:border-indigo-400 cursor-pointer'
+                          : 'w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-slate-400 text-xs outline-none cursor-not-allowed opacity-80'
+                      }
                     >
                       {Object.values(BUILDING_TYPES).map((bt) => (
                         <option key={bt.id} value={bt.id}>
@@ -1411,7 +1444,9 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
                       ))}
                     </select>
                     <p className="text-[10px] text-slate-500 mt-1">
-                      {calc.internalConditions.buildingTypeName} • Тип здания задается шифром и не может быть изменен в параметрах.
+                      {isAdminMode
+                        ? `${calc.internalConditions.buildingTypeName} • Изменение доступно в режиме администратора.`
+                        : `${calc.internalConditions.buildingTypeName} • Тип здания задается шифром и не может быть изменен в параметрах.`}
                     </p>
                   </div>
 

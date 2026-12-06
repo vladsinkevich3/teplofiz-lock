@@ -2479,11 +2479,12 @@ export const BasementCalculator: React.FC<BasementCalculatorProps> = ({
         >
           <div className={!isBasementLicensed ? 'pointer-events-none select-none' : ''}>
             <VaporBarrierEditor
-              title="Пароизоляция перекрытия над техподпольем (опционально — Приложение Н / свои параметры)"
-              subtitle="При необходимости выберите пароизоляцию — все параметры (δ, Rп / μ, λ, s, ρ) доступны и после расчёта; в отчёте выводятся расчёты без неё и с ней"
+              title="Пароизоляция перекрытия над техподпольем (предпочтительно своя / Приложение Н)"
+              subtitle="При конденсации добавьте пароизоляцию самостоятельно (предпочтительно «Своя пароизоляция»). Можно изменять многократно и после расчёта; в отчёт войдут оба расчёта и оба графика"
               config={activeOv.basementVaporBarrier}
               applied={basement.vaporBarrier}
               supportAuto={false}
+              hasCondensation={basement.moistureCondensationRisk}
               totalRp={basement.total_R_p}
               placements={BASEMENT_VB_PLACEMENTS}
               defaultPlacement="before_insulation"

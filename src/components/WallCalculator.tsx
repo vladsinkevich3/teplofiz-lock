@@ -427,11 +427,12 @@ export const WallCalculator: React.FC<WallCalculatorProps> = ({
 
       {/* Универсальный выбор и редактирование всех параметров пароизоляции наружной стены */}
       <VaporBarrierEditor
-        title="Пароизоляция наружной стены (СП 2.04.01-2020 п. 10.6 — Приложение Н / свои параметры)"
-        subtitle="Выберите любой материал пароизоляции — сразу откроются все параметры (название, δ, Rп / μ, λ, s, ρ) для мгновенной корректировки"
+        title="Пароизоляция наружной стены (СП 2.04.01-2020 п. 10.6 — предпочтительно своя / Приложение Н)"
+        subtitle="Пароизоляцию можно изменять сколько угодно раз (в т.ч. после расчёта). При конденсации предпочтительно задать свою пароизоляцию вручную."
         config={cipher.overrides?.wallVaporBarrier}
         applied={wall.vaporBarrier}
         supportAuto={false}
+        hasCondensation={wall.condensationRisk}
         totalRp={wall.total_R_p}
         placements={WALL_VB_PLACEMENTS}
         defaultPlacement="before_insulation"

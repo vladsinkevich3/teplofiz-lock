@@ -270,6 +270,27 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
                   </p>
                 </div>
 
+                {/* ВАЖНОЕ ПРЕДУПРЕЖДЕНИЕ ПЕРЕД НАЖАТИЕМ «РАССЧИТАТЬ» */}
+                <div
+                  data-testid="instruction-precalc-warning"
+                  className="bg-amber-950/50 border-2 border-amber-500/70 rounded-xl p-4 space-y-1.5 shadow-lg"
+                >
+                  <div className="flex items-center gap-2 text-amber-300 font-bold text-sm uppercase tracking-wide">
+                    <AlertCircle className="w-5 h-5 text-amber-400 shrink-0" />
+                    <span>ВНИМАНИЕ! Перед нажатием «Рассчитать» ВНИМАТЕЛЬНО проверьте все параметры</span>
+                  </div>
+                  <p className="text-xs text-amber-100/95 leading-relaxed">
+                    Перед тем как нажать кнопку <b>«Рассчитать»</b>, обязательно и <b>ВНИМАТЕЛЬНО сверьте с вашим заданием ВСЕ исходные параметры</b>:
+                    тип здания, город, этажность, шифры конструкций (стена, покрытие, ПТП, утеплитель, окно),
+                    <b> параметры климата и микроклимата</b> (t<sub>х.5</sub>, t<sub>х.с</sub>, t<sub>н.от</sub>, z<sub>от</sub>, φ<sub>н.от</sub>, v<sub>ср</sub>, t<sub>в</sub>, φ<sub>в</sub>, условия эксплуатации А/Б),
+                    а в разделе «Подвал» — размеры плана, отметки углов цоколя h₁…h₄, активные стены и характеристики инженерных сетей.
+                  </p>
+                  <p className="text-[11px] text-amber-200/85 leading-relaxed">
+                    После нажатия <b>«Рассчитать»</b> шифр и геометрия подвала фиксируются за вашим ключом.
+                    Для корректировки останутся открыты: толщина утеплителя, <b>пароизоляция</b> (её можно менять сколько угодно раз; при выявлении конденсации введите её вручную — предпочтительно задать <b>свою пароизоляцию</b>), длины контуров и подача/обратка сетей подвала, а также параметры воздухопроницаемости окон.
+                  </p>
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   {/* Шаг 1 */}
                   <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-2 flex flex-col justify-between">

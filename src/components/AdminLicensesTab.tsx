@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * Скрытая панель администратора для управления лицензиями (Шифр + Подвал)
  * и удалённого редактирования любых параметров расчёта пользователей в реальном времени.
- * Пароль входа: Vl123654
+ * Пароль входа: Vl192837465
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
@@ -36,10 +36,15 @@ import {
   Save,
   RotateCcw,
   Pencil,
+  ExternalLink,
+  FolderInput,
 } from 'lucide-react';
 import {
   auth,
   ADMIN_EMAIL,
+  FIREBASE_AUTH_SETTINGS_URL,
+  getGoogleAuthErrorDetails,
+  GoogleAuthErrorKind,
   isSignedInAdmin,
   signInAdminWithGoogle,
   signOutAdmin,
@@ -95,11 +100,24 @@ import { BASEMENT_OVERRIDE_KEYS } from './BasementCalculator';
 
 const ADMIN_SESSION_KEY = 'teplofiz_admin_unlocked_v1';
 
+export interface AdminWorkspaceEditRequest {
+  ownerName: string;
+  pairId: string;
+  mode: 'cloud' | 'local';
+  cipherRecord?: ManagedLicenseRecord;
+  basementRecord?: ManagedLicenseRecord;
+  initialTab?: string;
+}
+
 interface AdminLicensesTabProps {
   onBack: () => void;
   onNotify?: (msg: string) => void;
   /** При изменении локальной лицензии, активной в текущем браузере, синхронизирует App.tsx */
   onLocalActiveLicenseUpdated?: (record: ManagedLicenseRecord) => void;
+  /** Загрузка расчёта пользователя в основной интерфейс калькулятора для свободной правки и сохранения обратно */
+  onLoadIntoWorkspace?: (req: AdminWorkspaceEditRequest) => void;
+  /** Идентификатор пары, расчёт которой сейчас загружен в основной калькулятор */
+  activeWorkspaceEditPairId?: string | null;
 }
 
 interface LicensePairGroup {
@@ -149,6 +167,8 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   onBack,
   onNotify,
   onLocalActiveLicenseUpdated,
+  onLoadIntoWorkspace,
+  activeWorkspaceEditPairId,
 }) => {
   const [isUnlocked, setIsUnlocked] = useState<boolean>(() => {
     try {
@@ -165,6 +185,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const [fbUser, setFbUser] = useState<User | null>(() => auth?.currentUser ?? null);
   const [isAuthBusy, setIsAuthBusy] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudErrorKind, setCloudErrorKind] = useState<GoogleAuthErrorKind | null>(null);
 
   // Licenses data
   const [cloudLicenses, setCloudLicenses] = useState<ManagedLicenseRecord[]>([]);
@@ -220,6 +241,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     const unsub = onAuthStateChanged(auth, (u) => {
       setFbUser(u);
       setCloudError(null);
+      setCloudErrorKind(null);
     });
     return unsub;
   }, []);
@@ -284,9 +306,11 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const handleGoogleSignIn = async () => {
     setIsAuthBusy(true);
     setCloudError(null);
+    setCloudErrorKind(null);
     try {
       const user = await signInAdminWithGoogle();
       if (!isSignedInAdmin(user)) {
+        setCloudErrorKind('other');
         setCloudError(
           `Вы вошли как ${user.email || 'неизвестный аккаунт'}. Облачное управление доступно только для ${ADMIN_EMAIL}.`
         );
@@ -294,11 +318,9 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         notify(`Облако Firebase подключено (${user.email})`);
       }
     } catch (err) {
-      setCloudError(
-        err instanceof Error
-          ? `Не удалось войти через Google: ${err.message}`
-          : 'Не удалось войти через Google.'
-      );
+      const details = getGoogleAuthErrorDetails(err);
+      setCloudErrorKind(details.kind);
+      setCloudError(details.message);
     } finally {
       setIsAuthBusy(false);
     }
@@ -907,21 +929,109 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         </div>
       )}
 
-      {cloudError && (
+      {cloudError && cloudErrorKind === 'unauthorized-domain' ? (
+        <div
+          data-testid="admin-unauthorized-domain-banner"
+          className="bg-rose-950/55 border border-rose-500/50 text-rose-100 rounded-2xl p-4 text-xs space-y-3"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-bold text-rose-200 text-sm">
+                  Домен{' '}
+                  <span className="font-mono text-white">
+                    {typeof window !== 'undefined' ? window.location.hostname : ''}
+                  </span>{' '}
+                  не добавлен в разрешённые домены Firebase
+                </div>
+                <p className="text-rose-200/90 leading-relaxed">
+                  Firebase Authentication блокирует вход через Google (<span className="font-mono">auth/unauthorized-domain</span>) с внешних адресов вроде GitHub Pages, пока домен не добавлен вручную в консоли Firebase. Ключи студентов на этом сайте{' '}
+                  <span className="font-semibold text-white">уже работают</span> без входа через Google.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setCloudError(null);
+                setCloudErrorKind(null);
+              }}
+              className="text-rose-300 hover:text-white cursor-pointer shrink-0"
+              aria-label="Закрыть сообщение об ошибке"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="bg-slate-950/70 border border-rose-500/30 rounded-xl p-3 space-y-2 text-[11px] text-slate-200">
+            <div className="font-semibold text-white">Как разрешить вход за 30 секунд:</div>
+            <ol className="list-decimal list-inside space-y-1 text-slate-300">
+              <li>
+                Скопируйте домен:{' '}
+                <code className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300 font-mono">
+                  {typeof window !== 'undefined' ? window.location.hostname : 'vladsinkevich3.github.io'}
+                </code>
+              </li>
+              <li>
+                Откройте настройки Firebase →{' '}
+                <span className="text-white font-medium">
+                  Authentication → Settings → Authorized domains → Add domain
+                </span>
+                .
+              </li>
+              <li>Вставьте скопированный домен, сохраните и снова нажмите «Войти через Google».</li>
+            </ol>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {typeof window !== 'undefined' && window.location.hostname && (
+                <button
+                  type="button"
+                  onClick={() => void copyText('auth-hostname', window.location.hostname)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedId === 'auth-hostname' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-amber-300" />
+                  )}
+                  <span>
+                    {copiedId === 'auth-hostname' ? 'Домен скопирован' : 'Скопировать домен'}
+                  </span>
+                </button>
+              )}
+              <a
+                href={FIREBASE_AUTH_SETTINGS_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold inline-flex items-center gap-1.5 transition"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Открыть настройки Firebase</span>
+              </a>
+            </div>
+            <p className="text-[10px] text-slate-400 pt-0.5">
+              Совет: пока домен не добавлен, вы можете открыть <span className="font-mono">#admin</span> по ссылке предпросмотра AI Studio — там используется та же самая облачная база лицензий.
+            </p>
+          </div>
+        </div>
+      ) : cloudError ? (
         <div className="bg-rose-950/50 border border-rose-500/50 text-rose-200 rounded-xl px-4 py-3 text-xs flex items-start justify-between gap-3">
           <div className="flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-            <span className="break-all">{cloudError}</span>
+            <span className="break-words">{cloudError}</span>
           </div>
           <button
             type="button"
-            onClick={() => setCloudError(null)}
+            onClick={() => {
+              setCloudError(null);
+              setCloudErrorKind(null);
+            }}
             className="text-rose-300 hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-      )}
+      ) : null}
 
       {/* Сводка */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -1239,15 +1349,36 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
 
                   {/* Кнопки управления */}
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {onLoadIntoWorkspace && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          onLoadIntoWorkspace({
+                            ownerName: group.ownerName,
+                            pairId: group.pairId,
+                            mode: activeMode,
+                            cipherRecord: group.cipher,
+                            basementRecord: group.basement,
+                            initialTab: scope === 'basement' ? 'basement' : 'task',
+                          })
+                        }
+                        title="Открыть расчёт пользователя в основном калькуляторе для полной правки"
+                        className="px-2.5 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 text-sky-200 border border-sky-500/40 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <FolderInput className="w-3 h-3" />
+                        <span>Загрузить себе</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() => openParamEditor(rec)}
                       data-testid={`admin-edit-btn-${scope}`}
-                      className="flex-1 min-w-[130px] px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      className="flex-1 min-w-[125px] px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <Sliders className="w-3 h-3" />
-                      <span>Изменить параметры</span>
+                      <span>Параметры</span>
                     </button>
                     <button
                       type="button"
@@ -1347,6 +1478,34 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                   )}
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {onLoadIntoWorkspace && (group.cipher || group.basement) && (
+                      <button
+                        type="button"
+                        data-testid={`admin-load-pair-${group.pairId}`}
+                        onClick={() =>
+                          onLoadIntoWorkspace({
+                            ownerName: group.ownerName,
+                            pairId: group.pairId,
+                            mode: activeMode,
+                            cipherRecord: group.cipher,
+                            basementRecord: group.basement,
+                            initialTab: group.cipher ? 'task' : 'basement',
+                          })
+                        }
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border flex items-center gap-1.5 cursor-pointer transition ${
+                          activeWorkspaceEditPairId === group.pairId
+                            ? 'bg-sky-500 text-white border-sky-400 shadow'
+                            : 'bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border-sky-500/50'
+                        }`}
+                      >
+                        <FolderInput className="w-3.5 h-3.5" />
+                        <span>
+                          {activeWorkspaceEditPairId === group.pairId
+                            ? 'Открыт в калькуляторе'
+                            : 'Загрузить расчёт себе'}
+                        </span>
+                      </button>
+                    )}
                     {group.cipher && group.basement && (
                       <button
                         type="button"
@@ -2304,6 +2463,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           onClose={() => setIsFullOverridesOpen(false)}
           cipher={editingCipher}
           calc={editorPreviewCalc}
+          isAdminMode
           onUpdateCipher={(updated) => {
             setEditingCipher(updated);
             setIsFullOverridesOpen(false);

@@ -6,6 +6,7 @@
 
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import confetti from 'canvas-confetti';
+import { Shield, Save, RotateCcw, ArrowRight } from 'lucide-react';
 import { Header } from './components/Header';
 import { TaskCipherInput } from './components/TaskCipherInput';
 import { WallCalculator } from './components/WallCalculator';
@@ -27,11 +28,15 @@ import { MaterialsCatalogModal } from './components/MaterialsCatalogModal';
 import { InstructionModal } from './components/InstructionModal';
 import { NormativeWarningBanner } from './components/NormativeWarningBanner';
 import { LicenseModal } from './components/LicenseModal';
-import { AdminLicensesTab } from './components/AdminLicensesTab';
+import {
+  AdminLicensesTab,
+  AdminWorkspaceEditRequest,
+} from './components/AdminLicensesTab';
 import {
   DecodedCipher,
   CalculationOverrides,
   PDF_REFERENCE_CIPHER,
+  formatCipherString,
 } from './logic/decodeCipher';
 import { calculateCoursework } from './logic/calculations';
 import { exportCourseworkToExcel } from './export/excelExport';
@@ -52,11 +57,51 @@ import {
   lockCalculation,
   clearCalculationLock,
   formatBasementPreview,
+  upsertLocalAdminLicense,
 } from './logic/license';
 import {
   syncLockToCloud,
   subscribeToActiveLicenseCloud,
+  updateLicenseParamsCloud,
 } from './logic/firebaseLicense';
+import { auth, isSignedInAdmin } from './firebase';
+
+const TUNING_OVERRIDE_KEYS: ReadonlyArray<keyof CalculationOverrides> = [
+  'wallVaporBarrier',
+  'roofVaporBarrier',
+  'wallInsulationThickness',
+  'roofInsulationThickness',
+  'windowOverride',
+  'windowTerrainType',
+];
+
+function mirrorTuningOverrides(
+  target: CalculationOverrides | undefined,
+  source: CalculationOverrides | undefined
+): CalculationOverrides | undefined {
+  const next: CalculationOverrides = { ...(target || {}) };
+  for (const key of TUNING_OVERRIDE_KEYS) {
+    const val = source?.[key];
+    if (val === undefined) {
+      delete next[key];
+    } else {
+      (next as Record<string, unknown>)[key] = val;
+    }
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+interface AdminEditSession {
+  req: AdminWorkspaceEditRequest;
+  keepCipherLocked: boolean;
+  keepBasementLocked: boolean;
+  saving: boolean;
+  prevCipher: DecodedCipher;
+  prevDraftCipher: DecodedCipher;
+  prevBasementDraft: Partial<CalculationOverrides>;
+  prevCipherLocked: boolean;
+  prevBasementLocked: boolean;
+}
 
 function mergeBasementOverrides(
   baseOverrides: CalculationOverrides | undefined,
@@ -148,8 +193,11 @@ export default function App() {
   });
   const [autoCadTarget, setAutoCadTarget] = useState<'wall' | 'roof_void' | 'basement'>('wall');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [adminEditSession, setAdminEditSession] = useState<AdminEditSession | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const isApplyingRemoteRef = useRef<boolean>(false);
+  const isAdminEditModeRef = useRef<boolean>(false);
+  isAdminEditModeRef.current = adminEditSession !== null;
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -212,7 +260,7 @@ export default function App() {
       setBasementKeyHash(nextBasementHash);
 
       setLicenseStatus((prev) => {
-        if (prev.cipher && !nextStatus.cipher) {
+        if (!isAdminEditModeRef.current && prev.cipher && !nextStatus.cipher) {
           setCipher((cur) => {
             const preservedBasement = nextStatus.basement
               ? extractBasementOverrides(cur.overrides)
@@ -225,7 +273,7 @@ export default function App() {
             return reset;
           });
         }
-        if (prev.basement && !nextStatus.basement) {
+        if (!isAdminEditModeRef.current && prev.basement && !nextStatus.basement) {
           setCipher((cur) => {
             const cleaned: DecodedCipher = {
               ...cur,
@@ -252,6 +300,7 @@ export default function App() {
         showToast('Ваша лицензия на расчёт по шифру отключена администратором.');
       },
       onRemoteUpdate: (payload, isAdminPush) => {
+        if (isAdminEditModeRef.current) return;
         isApplyingRemoteRef.current = true;
         try {
           if (payload.cipherSnapshot && payload.cipherSnapshot.cityCode && payload.cipherSnapshot.wallCode) {
@@ -298,6 +347,7 @@ export default function App() {
         showToast('Ваша лицензия на расчёт подвала отключена администратором.');
       },
       onRemoteUpdate: (payload, isAdminPush) => {
+        if (isAdminEditModeRef.current) return;
         isApplyingRemoteRef.current = true;
         try {
           if (payload.basementOverrides) {
@@ -372,7 +422,194 @@ export default function App() {
     []
   );
 
-  const isWordLicensed = isWordExportLicensed(licenseStatus);
+  const isAdminEditMode = adminEditSession !== null;
+  const effectiveCipherLicensed = isAdminEditMode || licenseStatus.cipher;
+  const effectiveBasementLicensed = isAdminEditMode || licenseStatus.basement;
+  const effectiveCipherLocked = isAdminEditMode ? false : isCipherLocked;
+  const effectiveBasementLocked = isAdminEditMode ? false : isBasementLocked;
+  const isWordLicensed = isAdminEditMode || isWordExportLicensed(licenseStatus);
+
+  // Загрузка расчёта пользователя из админки в основной калькулятор
+  const handleStartAdminWorkspaceEdit = useCallback(
+    (req: AdminWorkspaceEditRequest) => {
+      const baseCipher: DecodedCipher =
+        req.cipherRecord?.cipherSnapshot &&
+        req.cipherRecord.cipherSnapshot.cityCode &&
+        req.cipherRecord.cipherSnapshot.wallCode
+          ? req.cipherRecord.cipherSnapshot
+          : PDF_REFERENCE_CIPHER;
+      const bOv =
+        req.basementRecord?.basementOverrides &&
+        Object.keys(req.basementRecord.basementOverrides).length > 0
+          ? req.basementRecord.basementOverrides
+          : extractBasementOverrides(baseCipher.overrides);
+      const merged: DecodedCipher = {
+        ...baseCipher,
+        overrides: mergeBasementOverrides(baseCipher.overrides, bOv),
+      };
+
+      setAdminEditSession((prev) => ({
+        req,
+        keepCipherLocked: req.cipherRecord ? req.cipherRecord.locked : true,
+        keepBasementLocked: req.basementRecord ? req.basementRecord.locked : true,
+        saving: false,
+        prevCipher: prev ? prev.prevCipher : cipher,
+        prevDraftCipher: prev ? prev.prevDraftCipher : draftCipher,
+        prevBasementDraft: prev ? prev.prevBasementDraft : basementDraftOverrides,
+        prevCipherLocked: prev ? prev.prevCipherLocked : isCipherLocked,
+        prevBasementLocked: prev ? prev.prevBasementLocked : isBasementLocked,
+      }));
+
+      setCipher(merged);
+      setDraftCipher(merged);
+      setBasementDraftOverrides(extractBasementOverrides(merged.overrides));
+      setActiveTab(req.initialTab || 'task');
+      if (typeof window !== 'undefined' && window.location.hash.toLowerCase() === '#admin') {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+      showToast(
+        `Загружен расчёт «${req.ownerName}». Меняйте любые параметры по вкладкам и нажмите «Сохранить пользователю».`
+      );
+    },
+    [basementDraftOverrides, cipher, draftCipher, isBasementLocked, isCipherLocked, showToast]
+  );
+
+  const handleCancelAdminWorkspaceEdit = useCallback(() => {
+    if (!adminEditSession) return;
+    setCipher(adminEditSession.prevCipher);
+    setDraftCipher(adminEditSession.prevDraftCipher);
+    setBasementDraftOverrides(adminEditSession.prevBasementDraft);
+    setIsCipherLocked(adminEditSession.prevCipherLocked);
+    setIsBasementLocked(adminEditSession.prevBasementLocked);
+    setAdminEditSession(null);
+    openHiddenAdminTab();
+    showToast('Редактирование расчёта отменено — восстановлен прежний расчёт.');
+  }, [adminEditSession, openHiddenAdminTab, showToast]);
+
+  const handleSaveAdminWorkspaceEdit = useCallback(async () => {
+    if (!adminEditSession || adminEditSession.saving) return;
+    const { req, keepCipherLocked, keepBasementLocked } = adminEditSession;
+
+    if (req.mode === 'cloud' && !isSignedInAdmin(auth?.currentUser)) {
+      showToast('Войдите в Google как администратор для сохранения изменений в облако Firebase.');
+      return;
+    }
+
+    setAdminEditSession((prev) => (prev ? { ...prev, saving: true } : null));
+    try {
+      const normalizedRaw = formatCipherString(cipher) || cipher.rawCipher;
+      const cipherToSave: DecodedCipher = {
+        ...cipher,
+        rawCipher: normalizedRaw,
+      };
+      const basementToSave = extractBasementOverrides(cipherToSave.overrides);
+      const basementPreview = formatBasementPreview(basementToSave);
+
+      const savedLocalRecords: ManagedLicenseRecord[] = [];
+
+      if (req.cipherRecord) {
+        if (req.mode === 'cloud') {
+          await updateLicenseParamsCloud(req.cipherRecord.keyHash, 'cipher', {
+            cipherSnapshot: cipherToSave,
+            locked: keepCipherLocked,
+            rawCipherPreview: normalizedRaw,
+          });
+        } else {
+          const updatedRec: ManagedLicenseRecord = {
+            ...req.cipherRecord,
+            cipherSnapshot: cipherToSave,
+            locked: keepCipherLocked,
+            rawCipherPreview: normalizedRaw,
+            adminRevision: (req.cipherRecord.adminRevision || 0) + 1,
+            updatedAt: new Date().toISOString(),
+          };
+          upsertLocalAdminLicense(updatedRec);
+          savedLocalRecords.push(updatedRec);
+        }
+      }
+
+      if (req.basementRecord) {
+        if (req.mode === 'cloud') {
+          await updateLicenseParamsCloud(req.basementRecord.keyHash, 'basement', {
+            basementOverrides: basementToSave,
+            locked: keepBasementLocked,
+            rawCipherPreview: basementPreview,
+          });
+        } else {
+          const updatedRec: ManagedLicenseRecord = {
+            ...req.basementRecord,
+            basementOverrides: basementToSave,
+            locked: keepBasementLocked,
+            rawCipherPreview: basementPreview,
+            adminRevision: (req.basementRecord.adminRevision || 0) + 1,
+            updatedAt: new Date().toISOString(),
+          };
+          upsertLocalAdminLicense(updatedRec);
+          savedLocalRecords.push(updatedRec);
+        }
+      }
+
+      // Восстанавливаем предыдущий рабочий расчёт (если редактируемый ключ НЕ активен прямо сейчас в этом браузере)
+      const activeCipherHash = getActiveKeyHash('cipher');
+      const activeBasementHash = getActiveKeyHash('basement');
+      const editedActiveCipher =
+        Boolean(req.cipherRecord) && activeCipherHash === req.cipherRecord?.keyHash;
+      const editedActiveBasement =
+        Boolean(req.basementRecord) && activeBasementHash === req.basementRecord?.keyHash;
+
+      let restoredCipher = adminEditSession.prevCipher;
+      let restoredCipherLocked = adminEditSession.prevCipherLocked;
+      let restoredBasementLocked = adminEditSession.prevBasementLocked;
+
+      if (editedActiveCipher) {
+        restoredCipher = {
+          ...cipherToSave,
+          overrides: mergeBasementOverrides(
+            cipherToSave.overrides,
+            editedActiveBasement
+              ? basementToSave
+              : extractBasementOverrides(adminEditSession.prevCipher.overrides)
+          ),
+        };
+        restoredCipherLocked = keepCipherLocked;
+      } else if (editedActiveBasement) {
+        restoredCipher = {
+          ...restoredCipher,
+          overrides: mergeBasementOverrides(restoredCipher.overrides, basementToSave),
+        };
+      }
+      if (editedActiveBasement) {
+        restoredBasementLocked = keepBasementLocked;
+      }
+
+      setCipher(restoredCipher);
+      setDraftCipher(restoredCipher);
+      setBasementDraftOverrides(extractBasementOverrides(restoredCipher.overrides));
+      setIsCipherLocked(restoredCipherLocked);
+      setIsBasementLocked(restoredBasementLocked);
+      setAdminEditSession(null);
+
+      for (const rec of savedLocalRecords) {
+        handleLocalActiveLicenseUpdated(rec);
+      }
+
+      openHiddenAdminTab();
+      confetti({ particleCount: 45, spread: 60, origin: { y: 0.2 } });
+      showToast(
+        req.mode === 'cloud'
+          ? `Изменения для «${req.ownerName}» сохранены в Firebase и применятся у пользователя автоматически!`
+          : `Изменения для «${req.ownerName}» сохранены в локальном реестре!`
+      );
+    } catch (err) {
+      console.error('Ошибка сохранения расчёта администратором:', err);
+      setAdminEditSession((prev) => (prev ? { ...prev, saving: false } : null));
+      showToast(
+        err instanceof Error
+          ? `Не удалось сохранить изменения: ${err.message.slice(0, 140)}`
+          : 'Не удалось сохранить изменения.'
+      );
+    }
+  }, [adminEditSession, cipher, handleLocalActiveLicenseUpdated, openHiddenAdminTab, showToast]);
 
   const hasOverrides = Boolean(
     cipher.overrides &&
@@ -406,21 +643,81 @@ export default function App() {
   };
 
   const handleCipherChange = (newCipher: DecodedCipher) => {
-    if (!licenseStatus.cipher) {
+    if (!effectiveCipherLicensed) {
       requireCipherLicense(
         'Для смены параметров здания или шифра активируйте ключ расчёта по шифру.'
       );
       return;
     }
     setCipher(newCipher);
-    if (isCipherLocked && !isApplyingRemoteRef.current) {
-      lockCalculation('cipher', newCipher, newCipher.rawCipher);
-      void syncLockToCloud('cipher', newCipher, newCipher.rawCipher, false);
+    if (isAdminEditMode) {
+      setDraftCipher(newCipher);
+      setBasementDraftOverrides(extractBasementOverrides(newCipher.overrides));
+      return;
+    }
+    if (isCipherLocked) {
+      setDraftCipher(newCipher);
+      if (!isApplyingRemoteRef.current) {
+        lockCalculation('cipher', newCipher, newCipher.rawCipher);
+        void syncLockToCloud('cipher', newCipher, newCipher.rawCipher, false);
+      }
+    } else {
+      // Синхронизируем правки пароизоляции, толщины утеплителя и окон в черновик,
+      // чтобы кнопка «Рассчитать» не затирала их при фиксации шифра.
+      setDraftCipher((prev) => ({
+        ...prev,
+        overrides: mirrorTuningOverrides(prev.overrides, newCipher.overrides),
+      }));
+    }
+  };
+
+  // Редактирование параметров воздухопроницаемости окон (тип местности, hцок, Hэт, чердак, d, cп, Δc)
+  // остаётся доступным всегда — до и после нажатия «Рассчитать».
+  const handleWindowCipherChange = (newCipher: DecodedCipher) => {
+    if (isAdminEditMode) {
+      handleCipherChange(newCipher);
+      return;
+    }
+    const nextWindowOv = newCipher.overrides?.windowOverride;
+    const nextTerrain = newCipher.overrides?.windowTerrainType;
+    const applyWindowPatch = (base: CalculationOverrides | undefined): CalculationOverrides | undefined => {
+      const next: CalculationOverrides = { ...(base || {}) };
+      if (nextWindowOv === undefined) {
+        delete next.windowOverride;
+      } else {
+        next.windowOverride = nextWindowOv;
+      }
+      if (nextTerrain === undefined) {
+        delete next.windowTerrainType;
+      } else {
+        next.windowTerrainType = nextTerrain;
+      }
+      return Object.keys(next).length > 0 ? next : undefined;
+    };
+
+    const patchedCipher: DecodedCipher = {
+      ...cipher,
+      overrides: applyWindowPatch(cipher.overrides),
+    };
+    setCipher(patchedCipher);
+    setDraftCipher((prev) => ({
+      ...prev,
+      overrides: applyWindowPatch(prev.overrides),
+    }));
+
+    if (licenseStatus.cipher && isCipherLocked && !isApplyingRemoteRef.current) {
+      lockCalculation('cipher', patchedCipher, patchedCipher.rawCipher);
+      void syncLockToCloud('cipher', patchedCipher, patchedCipher.rawCipher, false);
     }
   };
 
   // Применение черновика шифра по кнопке «Рассчитать» и фиксация шифра за ключом
   const handleCommitCipher = () => {
+    if (isAdminEditMode) {
+      setCipher(draftCipher);
+      showToast('Черновик шифра применён. Для отправки пользователю нажмите «Сохранить пользователю».');
+      return;
+    }
     if (!licenseStatus.cipher) {
       requireCipherLicense('Для расчёта по собственному шифру активируйте ключ расчёта по шифру.');
       return;
@@ -430,7 +727,8 @@ export default function App() {
       return;
     }
     const committedBasement = extractBasementOverrides(cipher.overrides);
-    const mergedOverrides = mergeBasementOverrides(draftCipher.overrides, committedBasement);
+    const withTuning = mirrorTuningOverrides(draftCipher.overrides, cipher.overrides);
+    const mergedOverrides = mergeBasementOverrides(withTuning, committedBasement);
     const committed: DecodedCipher = {
       ...draftCipher,
       overrides: mergedOverrides,
@@ -450,14 +748,14 @@ export default function App() {
   };
 
   const handleUpdateStudentInfo = (patch: { studentName?: string; groupName?: string }) => {
-    if (!licenseStatus.cipher) {
+    if (!effectiveCipherLicensed) {
       requireCipherLicense('Для изменения данных студента активируйте ключ расчёта по шифру.');
       return;
     }
     setDraftCipher((prev) => ({ ...prev, ...patch }));
     setCipher((prev) => {
       const updated = { ...prev, ...patch };
-      if (isCipherLocked && !isApplyingRemoteRef.current) {
+      if (!isAdminEditMode && isCipherLocked && !isApplyingRemoteRef.current) {
         lockCalculation('cipher', updated, updated.rawCipher);
         void syncLockToCloud('cipher', updated, updated.rawCipher, false);
       }
@@ -467,17 +765,21 @@ export default function App() {
 
   // Изменение подвала (по отдельному ключу 'basement') — используется после фиксации для разрешённых полей (δут, пароизоляция, длины контуров, подача/обратка)
   const handleBasementCipherChange = (newCipher: DecodedCipher) => {
-    if (!licenseStatus.basement) {
+    if (!effectiveBasementLicensed) {
       requireBasementLicense('Для изменения параметров подвала активируйте ключ для раздела подвала.');
       return;
     }
-    const safeOverrides = isBasementLocked
+    const safeOverrides = effectiveBasementLocked
       ? preserveLockedBasementOverrides(cipher.overrides, newCipher.overrides)
       : newCipher.overrides;
     const safeCipher: DecodedCipher = { ...newCipher, overrides: safeOverrides };
     setCipher(safeCipher);
     const bOv = extractBasementOverrides(safeCipher.overrides);
     setBasementDraftOverrides(bOv);
+    if (isAdminEditMode) {
+      setDraftCipher(safeCipher);
+      return;
+    }
     if (isBasementLocked && !isApplyingRemoteRef.current) {
       const preview = formatBasementPreview(bOv);
       lockCalculation('basement', bOv, preview);
@@ -487,6 +789,16 @@ export default function App() {
 
   // Применение черновика подвала по кнопке «Рассчитать» и выборочная фиксация подвала
   const handleCommitBasement = () => {
+    if (isAdminEditMode) {
+      const nextCipher: DecodedCipher = {
+        ...cipher,
+        overrides: mergeBasementOverrides(cipher.overrides, basementDraftOverrides),
+      };
+      setCipher(nextCipher);
+      setDraftCipher(nextCipher);
+      showToast('Параметры подвала применены. Для отправки пользователю нажмите «Сохранить пользователю».');
+      return;
+    }
     if (!licenseStatus.basement) {
       requireBasementLicense('Для выполнения расчёта подвала активируйте ключ для раздела подвала.');
       return;
@@ -580,7 +892,7 @@ export default function App() {
 
   // Запрос пароля перед экспортом в Excel (.xlsx)
   const handleExportExcel = () => {
-    if (!licenseStatus.cipher) {
+    if (!effectiveCipherLicensed) {
       requireCipherLicense(
         'Скачивание расчетной книги Excel доступно после активации ключа расчёта по шифру.'
       );
@@ -604,13 +916,13 @@ export default function App() {
 
   // Экспорт в Microsoft Word (.docx) — открывается напрямую при активации ОБОИХ ключей (Шифр + Подвал)
   const handleExportWord = () => {
-    if (!licenseStatus.cipher) {
+    if (!effectiveCipherLicensed) {
       requireCipherLicense(
         'Для скачивания отчёта Word (.docx) активируйте оба ключа: сначала ключ на шифр, затем ключ на подвал.'
       );
       return;
     }
-    if (!licenseStatus.basement) {
+    if (!effectiveBasementLicensed) {
       requireBasementLicense(
         'Для скачивания отчёта Word (.docx) нужны оба ключа — активируйте также ключ для расчёта подвала.'
       );
@@ -634,7 +946,7 @@ export default function App() {
 
   // Экспорт в PDF
   const handleExportPdf = async () => {
-    if (!licenseStatus.cipher) {
+    if (!effectiveCipherLicensed) {
       requireCipherLicense(
         'Формирование академического PDF-отчета доступно после активации ключа расчёта по шифру.'
       );
@@ -687,7 +999,7 @@ export default function App() {
 
   // Быстрое сохранение
   const handleQuickSave = async () => {
-    if (!licenseStatus.cipher) {
+    if (!effectiveCipherLicensed) {
       requireCipherLicense(
         'Сохранение вариантов в базу проектов доступно после активации ключа расчёта по шифру.'
       );
@@ -724,12 +1036,110 @@ export default function App() {
         onExportPdf={handleExportPdf}
         onPrint={handlePrint}
         onOpenInstructions={() => setIsInstructionModalOpen(true)}
-        isCipherLicensed={licenseStatus.cipher}
-        isBasementLicensed={licenseStatus.basement}
+        isCipherLicensed={effectiveCipherLicensed}
+        isBasementLicensed={effectiveBasementLicensed}
         onOpenLicenseModal={openLicenseModal}
         onRequireCipherLicense={requireCipherLicense}
         onSecretAdminTrigger={openHiddenAdminTab}
       />
+
+      {/* Закреплённая панель режима полного редактирования расчёта пользователя администратором */}
+      {adminEditSession && (
+        <div
+          data-testid="admin-workspace-edit-banner"
+          className="sticky top-0 z-40 bg-indigo-950/95 backdrop-blur border-b-2 border-indigo-500/70 shadow-lg print:hidden"
+        >
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-indigo-500/25 border border-indigo-400/50 flex items-center justify-center text-indigo-200 shrink-0">
+                <Shield className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-bold text-white">
+                    Редактирование расчёта: {adminEditSession.req.ownerName}
+                  </span>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/25 border border-indigo-400/40 text-indigo-200">
+                    {adminEditSession.req.mode === 'cloud' ? 'Firebase (облако)' : 'Локально'}
+                  </span>
+                  <span className="text-[10px] font-mono text-sky-200 truncate">
+                    {formatCipherString(cipher) || cipher.rawCipher}
+                  </span>
+                </div>
+                <div className="text-[11px] text-indigo-200/85 flex flex-wrap items-center gap-x-3 gap-y-1 mt-0.5">
+                  <span>Все блокировки сняты (включая слои и тип здания).</span>
+                  {adminEditSession.req.cipherRecord && (
+                    <label className="inline-flex items-center gap-1 cursor-pointer text-indigo-100">
+                      <input
+                        type="checkbox"
+                        checked={adminEditSession.keepCipherLocked}
+                        onChange={(e) =>
+                          setAdminEditSession((prev) =>
+                            prev ? { ...prev, keepCipherLocked: e.target.checked } : null
+                          )
+                        }
+                        className="accent-indigo-400 cursor-pointer"
+                      />
+                      <span>Фиксировать шифр</span>
+                    </label>
+                  )}
+                  {adminEditSession.req.basementRecord && (
+                    <label className="inline-flex items-center gap-1 cursor-pointer text-indigo-100">
+                      <input
+                        type="checkbox"
+                        checked={adminEditSession.keepBasementLocked}
+                        onChange={(e) =>
+                          setAdminEditSession((prev) =>
+                            prev ? { ...prev, keepBasementLocked: e.target.checked } : null
+                          )
+                        }
+                        className="accent-indigo-400 cursor-pointer"
+                      />
+                      <span>Фиксировать подвал</span>
+                    </label>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {activeTab === 'admin' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveTab(adminEditSession.req.cipherRecord ? 'task' : 'basement')
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-sky-600/30 hover:bg-sky-600/50 text-sky-100 border border-sky-400/50 font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowRight className="w-3.5 h-3.5" />
+                  <span>К вкладкам расчёта</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={adminEditSession.saving}
+                onClick={handleCancelAdminWorkspaceEdit}
+                className="px-3 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-slate-200 border border-slate-700 font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Отменить</span>
+              </button>
+              <button
+                type="button"
+                disabled={adminEditSession.saving}
+                onClick={() => void handleSaveAdminWorkspaceEdit()}
+                data-testid="admin-workspace-save-btn"
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold shadow flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>
+                  {adminEditSession.saving ? 'Сохранение...' : 'Сохранить пользователю'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Уведомления Toast */}
       {toastMessage && (
@@ -754,6 +1164,8 @@ export default function App() {
             onBack={exitHiddenAdminTab}
             onNotify={showToast}
             onLocalActiveLicenseUpdated={handleLocalActiveLicenseUpdated}
+            onLoadIntoWorkspace={handleStartAdminWorkspaceEdit}
+            activeWorkspaceEditPairId={adminEditSession?.req.pairId ?? null}
           />
         )}
 
@@ -763,16 +1175,22 @@ export default function App() {
             draftCipher={draftCipher}
             calc={calculation}
             onChangeCipher={handleCipherChange}
-            onChangeDraftCipher={setDraftCipher}
+            onChangeDraftCipher={(nextDraft) => {
+              setDraftCipher(nextDraft);
+              if (isAdminEditMode) {
+                setCipher(nextDraft);
+                setBasementDraftOverrides(extractBasementOverrides(nextDraft.overrides));
+              }
+            }}
             onCommitCipher={handleCommitCipher}
             onResetDraftCipher={handleResetDraftCipher}
             onUpdateStudentInfo={handleUpdateStudentInfo}
-            isCipherLocked={isCipherLocked}
+            isCipherLocked={effectiveCipherLocked}
             onOpenOverridesEditor={() => setIsOverridesEditorOpen(true)}
             onExportExcel={handleExportExcel}
             onExportWord={handleExportWord}
-            isCipherLicensed={licenseStatus.cipher}
-            isBasementLicensed={licenseStatus.basement}
+            isCipherLicensed={effectiveCipherLicensed}
+            isBasementLicensed={effectiveBasementLicensed}
             onRequireCipherLicense={requireCipherLicense}
             onOpenLicenseModal={() => openLicenseModal('cipher')}
           />
@@ -814,11 +1232,23 @@ export default function App() {
             cipher={cipher}
             draftOverrides={basementDraftOverrides}
             onChangeCipher={handleBasementCipherChange}
-            onChangeDraftOverrides={setBasementDraftOverrides}
+            onChangeDraftOverrides={(nextOv) => {
+              setBasementDraftOverrides(nextOv);
+              if (isAdminEditMode) {
+                setCipher((cur) => {
+                  const updated: DecodedCipher = {
+                    ...cur,
+                    overrides: mergeBasementOverrides(cur.overrides, nextOv),
+                  };
+                  setDraftCipher(updated);
+                  return updated;
+                });
+              }
+            }}
             onCommitBasement={handleCommitBasement}
             onResetBasementDraft={handleResetBasementDraft}
-            isBasementLicensed={licenseStatus.basement}
-            isBasementLocked={isBasementLocked}
+            isBasementLicensed={effectiveBasementLicensed}
+            isBasementLocked={effectiveBasementLocked}
             onRequireBasementLicense={requireBasementLicense}
             onOpenLicenseModal={() => openLicenseModal('basement')}
             onOpenOverridesEditor={() => setIsOverridesEditorOpen(true)}
@@ -834,7 +1264,7 @@ export default function App() {
           <WindowCalculator
             calc={calculation}
             cipher={cipher}
-            onChangeCipher={handleCipherChange}
+            onChangeCipher={handleWindowCipherChange}
             onOpenOverridesEditor={() => setIsOverridesEditorOpen(true)}
           />
         )}
@@ -888,16 +1318,25 @@ export default function App() {
         isOpen={isProjectsModalOpen}
         onClose={() => setIsProjectsModalOpen(false)}
         currentCipher={cipher}
-        isCipherLicensed={licenseStatus.cipher}
+        isCipherLicensed={effectiveCipherLicensed}
         onRequireCipherLicense={requireCipherLicense}
         onLoadProject={(loaded) => {
-          if (isCipherLocked) {
+          if (effectiveCipherLocked) {
             showToast(
               'Шифр зафиксирован за вашим ключом. Для изменения обратитесь к администратору.'
             );
             return;
           }
           setDraftCipher(loaded);
+          if (isAdminEditMode) {
+            setCipher(loaded);
+            setBasementDraftOverrides(extractBasementOverrides(loaded.overrides));
+            setActiveTab('task');
+            showToast(
+              `Вариант ${loaded.cityCode} (${loaded.wallCode}) загружен в режим редактирования админа.`
+            );
+            return;
+          }
           setActiveTab('task');
           showToast(
             `Вариант ${loaded.cityCode} (${loaded.wallCode}) загружен в черновик — нажмите «Рассчитать».`
@@ -936,7 +1375,20 @@ export default function App() {
         onClose={() => setIsOverridesEditorOpen(false)}
         cipher={cipher}
         calc={calculation}
+        isAdminMode={isAdminEditMode}
         onUpdateCipher={(updated) => {
+          if (isAdminEditMode) {
+            const adminUpdated: DecodedCipher = {
+              ...updated,
+              rawCipher: formatCipherString(updated) || updated.rawCipher,
+            };
+            setCipher(adminUpdated);
+            setDraftCipher(adminUpdated);
+            setBasementDraftOverrides(extractBasementOverrides(adminUpdated.overrides));
+            showToast('Параметры обновлены в режиме администратора (не забудьте сохранить пользователю).');
+            return;
+          }
+
           // Тип здания фиксирован заданием — защищаем от изменения на уровне состояния.
           // Для зафиксированного подвала сохраняем ТОЛЬКО геометрию/углы/стены и тип сетей,
           // оставляя открытыми δут, пароизоляцию, длину контуров и коэффициенты.
@@ -969,9 +1421,17 @@ export default function App() {
             overrides: nextOv,
           };
           setCipher(safeCipher);
-          if (isCipherLocked && !isApplyingRemoteRef.current) {
-            lockCalculation('cipher', safeCipher, safeCipher.rawCipher);
-            void syncLockToCloud('cipher', safeCipher, safeCipher.rawCipher, false);
+          if (isCipherLocked) {
+            setDraftCipher(safeCipher);
+            if (!isApplyingRemoteRef.current) {
+              lockCalculation('cipher', safeCipher, safeCipher.rawCipher);
+              void syncLockToCloud('cipher', safeCipher, safeCipher.rawCipher, false);
+            }
+          } else {
+            setDraftCipher((prev) => ({
+              ...prev,
+              overrides: nextOv,
+            }));
           }
           const bOv = extractBasementOverrides(safeCipher.overrides);
           setBasementDraftOverrides(bOv);

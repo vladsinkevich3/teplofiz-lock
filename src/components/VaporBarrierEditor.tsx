@@ -41,6 +41,8 @@ interface VaporBarrierEditorProps<P extends string> {
   onChange: (next: VaporBarrierConfig | undefined) => void;
   /** Акцентный цвет секции */
   accent?: 'cyan' | 'emerald' | 'indigo';
+  /** Выявлена ли зона конденсации (e >= E) в текущем расчёте */
+  hasCondensation?: boolean;
   /** Уникальный префикс для тестовых атрибутов и id */
   testIdPrefix: string;
 }
@@ -57,6 +59,7 @@ export function VaporBarrierEditor<P extends string>({
   defaultPlacement,
   onChange,
   accent = 'cyan',
+  hasCondensation = false,
   testIdPrefix,
 }: VaporBarrierEditorProps<P>) {
   const isAutoMode = supportAuto && config === undefined;
@@ -295,6 +298,51 @@ export function VaporBarrierEditor<P extends string>({
         </div>
       </div>
 
+      {/* Подсказка при выявлении зоны конденсации: НЕ добавляем автоматически, просим ввести вручную (предпочтительно свою) */}
+      {hasCondensation && !hasActiveBarrier && (
+        <div
+          role="alert"
+          data-testid={`${testIdPrefix}-vb-condensation-prompt`}
+          className="rounded-xl bg-rose-950/50 border border-rose-500/60 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex items-start gap-2.5 text-rose-100">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-bold text-rose-200">
+                Выявлена зона конденсации (e(x) ≥ E(x)) — введите пароизоляцию самостоятельно!
+              </p>
+              <p className="text-[11px] text-rose-100/90 leading-relaxed">
+                Программа не добавляет пароизоляцию автоматически. Пожалуйста, выберите её ниже —{' '}
+                <b className="text-amber-300">
+                  предпочтительна своя пароизоляция (ручной ввод характеристик), а не уже заданная из списка
+                </b>
+                . Пароизоляцию можно менять сколько угодно раз; в отчёт автоматически попадут оба расчёта и оба графика (без неё и с ней).
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-vb-add-custom-btn`}
+            onClick={() => handleSelectMaterial('custom')}
+            className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition shrink-0 cursor-pointer shadow"
+          >
+            Ввести свою ПИ
+          </button>
+        </div>
+      )}
+
+      {hasCondensation && hasActiveBarrier && (
+        <div
+          role="alert"
+          className="rounded-xl bg-amber-950/45 border border-amber-500/50 px-3.5 py-2.5 flex items-start gap-2 text-[11px] text-amber-200"
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <span>
+            С текущими параметрами пароизоляции зона конденсации ещё сохраняется (<b>e(x) ≥ E(x)</b>). Вы можете повторно изменить материал, увеличить <b>Rп</b> / толщину <b>δ</b> или сменить расположение сколько угодно раз (предпочтительно задать <b>свою пароизоляцию</b>).
+          </span>
+        </div>
+      )}
+
       {/* Верхняя строка выбора материала и расположения */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
         <div className="lg:col-span-6 space-y-1">
@@ -302,7 +350,7 @@ export function VaporBarrierEditor<P extends string>({
             htmlFor={`${testIdPrefix}-vb-select`}
             className="text-[11px] text-slate-400 block"
           >
-            Материал пароизоляции (Приложение Н Шибеко / ТУ BY / своя):
+            Материал пароизоляции (предпочтительно <b className="text-amber-300">своя пароизоляция</b> / Прил. Н):
           </label>
           <select
             id={`${testIdPrefix}-vb-select`}
@@ -314,14 +362,13 @@ export function VaporBarrierEditor<P extends string>({
             {supportAuto && (
               <option value="auto">Автоподбор (по условию конденсации, СП 2.04.01)</option>
             )}
-            {VAPOR_BARRIER_MATERIALS.map((m) => (
+            <option value="none">Без пароизоляции (Rп = 0)</option>
+            <option value="custom">★ Своя пароизоляция (ручной ввод — предпочтительно)</option>
+            {VAPOR_BARRIER_MATERIALS.filter((m) => m.id !== 'none').map((m) => (
               <option key={m.id} value={m.id}>
-                {m.id === 'none'
-                  ? m.name
-                  : `${m.name} — δ=${m.baseThicknessMm} мм, Rп=${m.baseRp}`}
+                {`${m.name} — δ=${m.baseThicknessMm} мм, Rп=${m.baseRp}`}
               </option>
             ))}
-            <option value="custom">★ Своя пароизоляция (полный ручной ввод)</option>
           </select>
         </div>
 

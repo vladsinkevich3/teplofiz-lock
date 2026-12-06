@@ -591,11 +591,12 @@ export const RoofCalculator: React.FC<RoofCalculatorProps> = ({
 
       {/* Универсальный выбор и мгновенное редактирование всех параметров пароизоляции покрытия */}
       <VaporBarrierEditor
-        title="Пароизоляция покрытия (Приложение Н Шибеко / автоподбор / свои параметры)"
-        subtitle="При выборе любого материала пароизоляции (или в режиме автоподбора) все ее характеристики (название, δ, Rп / μ, λ, s, ρ) сразу доступны для правки"
+        title="Пароизоляция покрытия (предпочтительно своя пароизоляция / Приложение Н Шибеко)"
+        subtitle="Программа не добавляет пароизоляцию автоматически — при конденсации введите её вручную (предпочтительно «Своя пароизоляция»). Можно менять многократно."
         config={cipher.overrides?.roofVaporBarrier}
         applied={roof.vaporBarrier}
-        supportAuto={true}
+        supportAuto={false}
+        hasCondensation={hasCondensation}
         totalRp={roof.total_R_p}
         totalRpNote={`(сечение по пустоте, R₀ф = ${currentR.toFixed(2)})`}
         placements={ROOF_VB_PLACEMENTS}
@@ -649,6 +650,15 @@ export const RoofCalculator: React.FC<RoofCalculatorProps> = ({
                   {roof.vaporBarrier.name} {roof.vaporBarrier.isAuto ? '(автоподбор)' : '(выбрано вручную)'}.
                 </p>
               </>
+            ) : hasCondensation ? (
+              <>
+                <div className="text-sm font-bold font-mono text-rose-400">
+                  Требуется ввод вручную (Rп.из = 0)
+                </div>
+                <p className="text-[11px] text-rose-200/90 mt-1">
+                  Обнаружена зона конденсации! Задайте пароизоляцию выше (предпочтительно <b>свою пароизоляцию</b>).
+                </p>
+              </>
             ) : (
               <>
                 <div className="text-sm font-bold font-mono text-emerald-400">
@@ -681,7 +691,7 @@ export const RoofCalculator: React.FC<RoofCalculatorProps> = ({
             </div>
             <p className="text-[11px] text-slate-400 mt-1">
               {hasCondensation
-                ? 'Увеличьте сопротивление Rп пароизоляции (выберите ПЭ пленку или фольгированную мембрану).'
+                ? 'Введите пароизоляцию самостоятельно выше (предпочтительно свою пароизоляцию с параметрами из задания) или увеличьте её Rп.'
                 : roof.vaporBarrierAdded
                 ? 'Пароизоляция полностью отсекает диффузионный поток пара из помещения.'
                 : 'Условие отсутствия конденсации выполняется естественным образом во всех плоскостях.'}
@@ -689,9 +699,19 @@ export const RoofCalculator: React.FC<RoofCalculatorProps> = ({
           </div>
         </div>
 
-        <div className="bg-emerald-950/30 border border-emerald-800/60 rounded-xl p-4 text-xs text-slate-200 space-y-2">
+        <div
+          className={`rounded-xl p-4 text-xs text-slate-200 space-y-2 border ${
+            hasCondensation
+              ? 'bg-rose-950/35 border-rose-700/60'
+              : 'bg-emerald-950/30 border-emerald-800/60'
+          }`}
+        >
           <div className="flex items-start space-x-2">
-            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+            {hasCondensation ? (
+              <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+            ) : (
+              <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+            )}
             <div>
               <p className="font-semibold text-white text-sm">
                 Физическое обоснование влажностного режима (СП 2.04.01-2020):
@@ -699,14 +719,18 @@ export const RoofCalculator: React.FC<RoofCalculatorProps> = ({
               {roof.vaporBarrierAdded ? (
                 <>
                   <p className="text-slate-300 mt-1">
-                    Перед утеплителем предусмотрен слой пароизоляции ({roof.vaporBarrier?.name}, δ = {roof.vaporBarrier?.thicknessMm} мм, Rп = {roof.vaporBarrier?.R_p} м²·ч·Па/мг).
+                    Предусмотрен слой пароизоляции ({roof.vaporBarrier?.name}, δ = {roof.vaporBarrier?.thicknessMm} мм, Rп = {roof.vaporBarrier?.R_p} м²·ч·Па/мг).
                   </p>
-                  <p className="text-emerald-300 font-medium mt-1">
+                  <p className={`font-medium mt-1 ${hasCondensation ? 'text-amber-300' : 'text-emerald-300'}`}>
                     {hasCondensation
-                      ? '⚠ Текущего Rп недостаточно — рекомендуется выбрать более плотную пароизоляцию.'
+                      ? '⚠ Текущего Rп недостаточно — измените параметры пароизоляции выше (предпочтительно свою пароизоляцию с большим Rп).'
                       : '✓ Условие отсутствия конденсации e(x) < E(x) обеспечено на всех расчетных сечениях (с линейной интерполяцией E(t)).'}
                   </p>
                 </>
+              ) : hasCondensation ? (
+                <p className="text-rose-200 font-medium mt-1">
+                  ⚠ Обнаружена зона возможной конденсации (e(x) ≥ E(x)). Программа не добавляет пароизоляцию автоматически — пожалуйста, введите пароизоляцию самостоятельно в блоке выше (предпочтительна <b className="text-amber-300">своя пароизоляция</b>, а не уже заданная из списка).
+                </p>
               ) : (
                 <p className="text-emerald-300 font-medium mt-1">
                   ✓ По результатам проверки методом К. Ф. Фокина кривая e(x) лежит ниже кривой E(x) во всех точках, включая середину утеплителя. Устройство дополнительного слоя пароизоляции не требуется.

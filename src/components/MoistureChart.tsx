@@ -229,6 +229,11 @@ export const MoistureChart: React.FC<MoistureChartProps> = ({
               : 'Условие влажностного режима выполнено: E(x) > e(x) по всему расчетному сечению!'}
           </span>
           <p className="mt-1 opacity-90">{description}</p>
+          {hasCondensation && (
+            <p className="mt-1.5 text-amber-200 font-medium">
+              Программа не добавляет пароизоляцию автоматически — перейдите во вкладку конструкции и введите пароизоляцию вручную (предпочтительно выбрать «Своя пароизоляция», а не уже заданную из списка).
+            </p>
+          )}
         </div>
       </div>
 

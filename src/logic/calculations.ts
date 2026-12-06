@@ -1709,7 +1709,7 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
     };
   };
 
-  // Вариант 1 (без пароизоляции) и Вариант 2 (с пароизоляцией) для наружной стены
+  // Вариант 1 (без пароизоляции) и Вариант 2 (с пароизоляцией — только при явном выборе пользователем)
   const unprotectedWallVariant = buildWallMoistureVariant(null, false);
   const wallNeedsVaporBarrier = unprotectedWallVariant.condensationRisk;
   let protectedWallVariant: WallMoistureVariantData | null = null;
@@ -1723,16 +1723,6 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
       moisturePoints: wallMoisturePoints,
       crossSectionProfile: wallCrossSection,
     };
-  } else if (wallNeedsVaporBarrier) {
-    const autoWallCandidates = ['pe_film_1', 'pe_film_2', 'foil_membrane'];
-    for (const matId of autoWallCandidates) {
-      const candVar = buildWallMoistureVariant(
-        { materialId: matId, placement: 'before_insulation' },
-        true
-      );
-      protectedWallVariant = candVar;
-      if (!candVar.condensationRisk) break;
-    }
   }
 
   const delta_t_norm_wall = ov.delta_t_norm_wall ?? bTypeDef.delta_t_norm_wall;
@@ -2564,9 +2554,9 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
     D_roof_void
   );
 
-  // Пароизоляция требуется автоматически, если без нее выпадает конденсат (e >= E) в сечении по пустоте.
-  // Если пользователь явно выбрал материал и толщину пароизоляции в ov.roofVaporBarrier — применяем его выбор!
-  const needsVaporBarrier = voidCheckNoVB.condensationRisk;
+  // Пароизоляция НЕ добавляется автоматически при выявлении конденсации —
+  // пользователь задаёт её самостоятельно (предпочтительно свою пароизоляцию) в ov.roofVaporBarrier.
+  const needsVaporBarrier = voidCheckNoVB.condensationRisk || worstCheckNoVB.condensationRisk;
   let chosenVbLayer: CalculatedLayer | null = null;
   let roofVaporBarrierInfo: AppliedVaporBarrierInfo | null = null;
   let worstSectionData = worstCheckNoVB;
@@ -2600,42 +2590,6 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
         D_roof_void,
         chosenPlacement
       );
-    }
-  } else if (needsVaporBarrier) {
-    // Автоподбор по возрастанию Rп из Приложения Н (по нормам СП 2.04.01: перед утеплителем)
-    const autoCandidates = ['pe_film_1', 'pe_film_2', 'foil_membrane'];
-    for (const matId of autoCandidates) {
-      const cand = makeRoofVaporBarrier({ materialId: matId, placement: 'before_insulation' }, true);
-      if (!cand) continue;
-      const wCand = buildRoofSectionData(
-        'worst',
-        'Худшее сечение (по ребру плиты)',
-        `Сечение II через сплошное бетонное ребро h=${slabH}мм с пароизоляцией (${cand.info.shortName}, Rпл = ${R_rib_worst} м²·°С/Вт)`,
-        R_rib_worst,
-        ribLayers,
-        cand.layer,
-        t_n_roof,
-        D_roof_rib,
-        'before_insulation'
-      );
-      const vCand = buildRoofSectionData(
-        'void',
-        'Сечение по пустоте плиты',
-        `Сечение I через круглую пустоту плиты с пароизоляцией (${cand.info.shortName}, Rпл = ${R_void_section} м²·°С/Вт)`,
-        R_void_section,
-        voidLayers,
-        cand.layer,
-        t_n_roof,
-        D_roof_void,
-        'before_insulation'
-      );
-      chosenVbLayer = cand.layer;
-      roofVaporBarrierInfo = cand.info;
-      worstSectionData = wCand;
-      voidSectionData = vCand;
-      if (!vCand.condensationRisk) {
-        break;
-      }
     }
   }
 
@@ -2681,45 +2635,10 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
   const R_roof_norm_latest_req = +(bTypeDef.R_norm_roof * n_roof).toFixed(2);
   const roofRCompliant = R_roof_fact >= R_roof_req && R_roof_fact >= R_roof_norm_latest_req;
 
-  // Гарантируем наличие защищенного варианта (с пароизоляцией) для отчета, даже если пароизоляция была отключена вручную
-  let protectedWorstSection = worstSectionData;
-  let protectedVoidSection = voidSectionData;
-  let protectedRoofVaporBarrier = roofVaporBarrierInfo;
-  if (!protectedRoofVaporBarrier && needsVaporBarrier) {
-    const autoCandidates = ['pe_film_1', 'pe_film_2', 'foil_membrane'];
-    for (const matId of autoCandidates) {
-      const cand = makeRoofVaporBarrier({ materialId: matId, placement: 'before_insulation' }, true);
-      if (!cand) continue;
-      const wCand = buildRoofSectionData(
-        'worst',
-        'Худшее сечение (по ребру плиты)',
-        `Сечение II через сплошное бетонное ребро h=${slabH}мм с пароизоляцией (${cand.info.shortName}, Rпл = ${R_rib_worst} м²·°С/Вт)`,
-        R_rib_worst,
-        ribLayers,
-        cand.layer,
-        t_n_roof,
-        D_roof_rib,
-        'before_insulation'
-      );
-      const vCand = buildRoofSectionData(
-        'void',
-        'Сечение по пустоте плиты',
-        `Сечение I через круглую пустоту плиты с пароизоляцией (${cand.info.shortName}, Rпл = ${R_void_section} м²·°С/Вт)`,
-        R_void_section,
-        voidLayers,
-        cand.layer,
-        t_n_roof,
-        D_roof_void,
-        'before_insulation'
-      );
-      protectedRoofVaporBarrier = cand.info;
-      protectedWorstSection = wCand;
-      protectedVoidSection = vCand;
-      if (!wCand.condensationRisk && !vCand.condensationRisk) {
-        break;
-      }
-    }
-  }
+  // Защищённый вариант формируется только из явно выбранной пользователем пароизоляции (без автодобавления)
+  const protectedWorstSection = worstSectionData;
+  const protectedVoidSection = voidSectionData;
+  const protectedRoofVaporBarrier = roofVaporBarrierInfo;
 
   const roofTotalTerms = [
     `1/${fmtF(alpha_v_roof, 1)}`,

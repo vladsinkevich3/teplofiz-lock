@@ -22,6 +22,85 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 
 export const ADMIN_EMAIL = 'vladsinkevich3@gmail.com';
+export const FIREBASE_PROJECT_ID = firebaseConfig?.projectId || '';
+export const FIREBASE_AUTH_SETTINGS_URL = FIREBASE_PROJECT_ID
+  ? `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`
+  : 'https://console.firebase.google.com/';
+
+export type GoogleAuthErrorKind =
+  | 'unauthorized-domain'
+  | 'popup-blocked'
+  | 'popup-closed'
+  | 'network'
+  | 'other';
+
+export interface GoogleAuthErrorDetails {
+  kind: GoogleAuthErrorKind;
+  code: string;
+  message: string;
+  hostname: string;
+}
+
+export function getGoogleAuthErrorDetails(error: unknown): GoogleAuthErrorDetails {
+  const hostname =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : '';
+  const code =
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : '';
+  const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+  const haystack = `${code} ${rawMessage}`.toLowerCase();
+
+  if (haystack.includes('auth/unauthorized-domain')) {
+    return {
+      kind: 'unauthorized-domain',
+      code: code || 'auth/unauthorized-domain',
+      hostname,
+      message: `Домен ${hostname || 'этого сайта'} не разрешён в Firebase Authentication (auth/unauthorized-domain).`,
+    };
+  }
+  if (haystack.includes('auth/popup-blocked')) {
+    return {
+      kind: 'popup-blocked',
+      code: code || 'auth/popup-blocked',
+      hostname,
+      message:
+        'Браузер заблокировал всплывающее окно входа Google. Разрешите всплывающие окна для этого сайта и повторите попытку.',
+    };
+  }
+  if (
+    haystack.includes('auth/popup-closed-by-user') ||
+    haystack.includes('auth/cancelled-popup-request')
+  ) {
+    return {
+      kind: 'popup-closed',
+      code: code || 'auth/popup-closed-by-user',
+      hostname,
+      message: 'Окно входа Google было закрыто до завершения авторизации.',
+    };
+  }
+  if (haystack.includes('auth/network-request-failed')) {
+    return {
+      kind: 'network',
+      code: code || 'auth/network-request-failed',
+      hostname,
+      message: 'Ошибка сети при обращении к Google/Firebase. Проверьте подключение к интернету.',
+    };
+  }
+  return {
+    kind: 'other',
+    code,
+    hostname,
+    message: rawMessage
+      ? `Не удалось войти через Google: ${rawMessage}`
+      : 'Не удалось войти через Google.',
+  };
+}
 
 export enum OperationType {
   CREATE = 'create',
