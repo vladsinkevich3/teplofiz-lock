@@ -136,6 +136,17 @@ function stripBasementOverrides(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
+function cloneDecodedCipher(source: DecodedCipher): DecodedCipher {
+  try {
+    return JSON.parse(JSON.stringify(source)) as DecodedCipher;
+  } catch {
+    return {
+      ...source,
+      overrides: source.overrides ? { ...source.overrides } : undefined,
+    };
+  }
+}
+
 function loadInitialCipher(): DecodedCipher {
   const status = getLicenseStatus();
   let initial: DecodedCipher = PDF_REFERENCE_CIPHER;
@@ -207,6 +218,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const isApplyingRemoteRef = useRef<boolean>(false);
   const isAdminEditModeRef = useRef<boolean>(false);
+  const pendingProjectBasementRef = useRef<Partial<CalculationOverrides> | null>(null);
   isAdminEditModeRef.current = adminEditSession !== null;
 
   const showToast = useCallback((msg: string) => {
@@ -744,8 +756,7 @@ export default function App() {
       return;
     }
     const committedBasement = extractBasementOverrides(cipher.overrides);
-    const withTuning = mirrorTuningOverrides(draftCipher.overrides, cipher.overrides);
-    const mergedOverrides = mergeBasementOverrides(withTuning, committedBasement);
+    const mergedOverrides = mergeBasementOverrides(draftCipher.overrides, committedBasement);
     const committed: DecodedCipher = {
       ...draftCipher,
       overrides: mergedOverrides,
@@ -830,7 +841,11 @@ export default function App() {
     };
     const preview = formatBasementPreview(basementDraftOverrides);
     setCipher(nextCipher);
+    if (isCipherLocked) {
+      setDraftCipher(nextCipher);
+    }
     setIsBasementLocked(true);
+    pendingProjectBasementRef.current = null;
     lockCalculation('basement', basementDraftOverrides, preview);
     void syncLockToCloud('basement', basementDraftOverrides, preview, true);
     if (isCipherLocked) {
@@ -870,6 +885,7 @@ export default function App() {
       setIsCipherLocked(Boolean(result.locked));
     }
 
+    let appliedPendingBasement = false;
     if (scope === 'basement' && result.basementOverrides) {
       const bOv = result.basementOverrides;
       setCipher((cur) => ({
@@ -877,9 +893,16 @@ export default function App() {
         overrides: mergeBasementOverrides(cur.overrides, bOv),
       }));
       setBasementDraftOverrides(bOv);
+      pendingProjectBasementRef.current = null;
       setIsBasementLocked(Boolean(result.locked));
     } else if (scope === 'basement') {
-      setIsBasementLocked(Boolean(result.locked));
+      const locked = Boolean(result.locked);
+      setIsBasementLocked(locked);
+      if (!locked && pendingProjectBasementRef.current) {
+        setBasementDraftOverrides(pendingProjectBasementRef.current);
+        pendingProjectBasementRef.current = null;
+        appliedPendingBasement = true;
+      }
     }
 
     confetti({ particleCount: 60, spread: 70, origin: { y: 0.2 } });
@@ -897,6 +920,8 @@ export default function App() {
       showToast(
         (scope === 'cipher'
           ? 'Ключ расчёта по шифру активирован! Выберите шифр и нажмите «Рассчитать».'
+          : appliedPendingBasement
+          ? 'Ключ подвала активирован! Сохранённые параметры подвала из загруженного проекта подставлены в черновик — нажмите «Рассчитать».'
           : 'Ключ для раздела подвала активирован! Введите параметры и нажмите «Рассчитать».') +
           wordNote
       );
@@ -1008,21 +1033,143 @@ export default function App() {
     }, 200);
   };
 
+  // Полный снимок для сохранения в «Базу проектов» (включает нерассчитанные черновики шифра и подвала)
+  const projectSaveCipher = useMemo<DecodedCipher>(() => {
+    const base = effectiveCipherLicensed && !effectiveCipherLocked ? draftCipher : cipher;
+    const basementOv =
+      effectiveBasementLicensed && !effectiveBasementLocked
+        ? basementDraftOverrides
+        : extractBasementOverrides(cipher.overrides);
+    return {
+      ...base,
+      overrides: mergeBasementOverrides(base.overrides, basementOv),
+    };
+  }, [
+    cipher,
+    draftCipher,
+    basementDraftOverrides,
+    effectiveCipherLicensed,
+    effectiveCipherLocked,
+    effectiveBasementLicensed,
+    effectiveBasementLocked,
+  ]);
+
+  // Загрузка варианта из локальной «Базы проектов» (шифр + сохранённые параметры подвала)
+  const handleLoadProject = (loaded: DecodedCipher) => {
+    const cloned = cloneDecodedCipher(loaded);
+    const loadedBasement = extractBasementOverrides(cloned.overrides);
+    const hasLoadedBasement = Object.keys(loadedBasement).length > 0;
+
+    if (isAdminEditMode) {
+      setCipher(cloned);
+      setDraftCipher(cloned);
+      setBasementDraftOverrides(loadedBasement);
+      pendingProjectBasementRef.current = null;
+      setActiveTab('task');
+      showToast(
+        `Вариант ${cloned.cityCode} (${cloned.wallCode})${hasLoadedBasement ? ' и параметры подвала' : ''} загружены в режим редактирования админа.`
+      );
+      return;
+    }
+
+    if (!effectiveCipherLicensed) {
+      if (effectiveBasementLicensed && !effectiveBasementLocked) {
+        if (hasLoadedBasement) {
+          setBasementDraftOverrides(loadedBasement);
+          pendingProjectBasementRef.current = null;
+          setActiveTab('basement');
+          showToast(
+            `Параметры подвала из варианта ${cloned.cityCode} (${cloned.wallCode}) загружены в черновик — нажмите «Рассчитать» на вкладке подвала.`
+          );
+        } else {
+          showToast(
+            'В выбранном проекте нет сохранённых изменений подвала. Для загрузки шифра активируйте ключ расчёта по шифру.'
+          );
+        }
+        return;
+      }
+      requireCipherLicense(
+        'Загрузка сохраненного варианта доступна после активации ключа расчёта по шифру или подвалу.'
+      );
+      return;
+    }
+
+    if (effectiveCipherLocked) {
+      if (effectiveBasementLicensed && !effectiveBasementLocked) {
+        if (hasLoadedBasement) {
+          setBasementDraftOverrides(loadedBasement);
+          pendingProjectBasementRef.current = null;
+          setActiveTab('basement');
+          showToast(
+            `Шифр зафиксирован, а сохранённые параметры подвала (${cloned.cityCode}) загружены в черновик — нажмите «Рассчитать».`
+          );
+        } else {
+          showToast(
+            'Шифр зафиксирован за вашим ключом, а в выбранном проекте нет сохранённых изменений подвала.'
+          );
+        }
+        return;
+      }
+      showToast(
+        effectiveBasementLicensed && effectiveBasementLocked
+          ? 'Шифр и геометрия подвала уже зафиксированы за вашими ключами. Для изменения обратитесь к администратору.'
+          : hasLoadedBasement
+          ? 'Шифр зафиксирован за вашим ключом. Для загрузки сохранённых параметров подвала активируйте ключ подвала.'
+          : 'Шифр зафиксирован за вашим ключом. Для изменения обратитесь к администратору.'
+      );
+      return;
+    }
+
+    // Шифр разблокирован — загружаем его в черновик вместе с сохранёнными параметрами подвала
+    setDraftCipher(cloned);
+    if (effectiveBasementLicensed && !effectiveBasementLocked) {
+      setBasementDraftOverrides(loadedBasement);
+      pendingProjectBasementRef.current = null;
+      setActiveTab('task');
+      showToast(
+        hasLoadedBasement
+          ? `Вариант ${cloned.cityCode} (${cloned.wallCode}) и сохранённые параметры подвала загружены в черновик — нажмите «Рассчитать» на вкладках «Шифр» и «Подполье».`
+          : `Вариант ${cloned.cityCode} (${cloned.wallCode}) загружен в черновик — нажмите «Рассчитать».`
+      );
+      return;
+    }
+
+    if (effectiveBasementLicensed && effectiveBasementLocked) {
+      setActiveTab('task');
+      showToast(
+        hasLoadedBasement
+          ? `Шифр ${cloned.cityCode} (${cloned.wallCode}) загружен в черновик — нажмите «Рассчитать» (геометрия подвала уже зафиксирована за ключом).`
+          : `Вариант ${cloned.cityCode} (${cloned.wallCode}) загружен в черновик — нажмите «Рассчитать».`
+      );
+      return;
+    }
+
+    // Ключ подвала ещё не активирован — запоминаем подвал проекта до активации ключа
+    pendingProjectBasementRef.current = hasLoadedBasement ? loadedBasement : null;
+    setActiveTab('task');
+    showToast(
+      hasLoadedBasement
+        ? `Шифр ${cloned.cityCode} (${cloned.wallCode}) загружен в черновик — нажмите «Рассчитать». Сохранённые параметры подвала подтянутся после активации ключа подвала.`
+        : `Вариант ${cloned.cityCode} (${cloned.wallCode}) загружен в черновик — нажмите «Рассчитать».`
+    );
+  };
+
   // Быстрое сохранение
   const handleQuickSave = async () => {
-    if (!effectiveCipherLicensed) {
+    if (!effectiveCipherLicensed && !effectiveBasementLicensed) {
       requireCipherLicense(
         'Сохранение вариантов в базу проектов доступно после активации ключа расчёта по шифру.'
       );
       return;
     }
+    const snapshotToSave = cloneDecodedCipher(projectSaveCipher);
     await saveProject({
-      name: `Проект ${cipher.cityCode} (${cipher.wallCode}) - ${cipher.studentName || 'Студент'}`,
-      cipher,
+      name: `Проект ${snapshotToSave.cityCode} (${snapshotToSave.wallCode}) - ${snapshotToSave.studentName || 'Студент'}`,
+      cipher: snapshotToSave,
       notes: `Автоматическое сохранение ${new Date().toLocaleTimeString()}`,
     });
     confetti({ particleCount: 50, spread: 60, origin: { y: 0.1 } });
-    showToast('Текущий вариант сохранен в локальную базу данных IndexedDB!');
+    showToast('Текущий вариант (включая параметры подвала) сохранен в локальную базу данных!');
   };
 
   return (
@@ -1328,31 +1475,11 @@ export default function App() {
       <ProjectsModal
         isOpen={isProjectsModalOpen}
         onClose={() => setIsProjectsModalOpen(false)}
-        currentCipher={cipher}
+        currentCipher={projectSaveCipher}
         isCipherLicensed={effectiveCipherLicensed}
+        isBasementLicensed={effectiveBasementLicensed}
         onRequireCipherLicense={requireCipherLicense}
-        onLoadProject={(loaded) => {
-          if (effectiveCipherLocked) {
-            showToast(
-              'Шифр зафиксирован за вашим ключом. Для изменения обратитесь к администратору.'
-            );
-            return;
-          }
-          setDraftCipher(loaded);
-          if (isAdminEditMode) {
-            setCipher(loaded);
-            setBasementDraftOverrides(extractBasementOverrides(loaded.overrides));
-            setActiveTab('task');
-            showToast(
-              `Вариант ${loaded.cityCode} (${loaded.wallCode}) загружен в режим редактирования админа.`
-            );
-            return;
-          }
-          setActiveTab('task');
-          showToast(
-            `Вариант ${loaded.cityCode} (${loaded.wallCode}) загружен в черновик — нажмите «Рассчитать».`
-          );
-        }}
+        onLoadProject={handleLoadProject}
       />
 
       {/* Модальное окно управления доступом и лицензиями (Шифр и Подвал) */}
@@ -1447,8 +1574,14 @@ export default function App() {
               overrides: nextOv,
             }));
           }
+          const prevCommittedBasement = extractBasementOverrides(cipher.overrides);
           const bOv = extractBasementOverrides(safeCipher.overrides);
-          setBasementDraftOverrides(bOv);
+          if (
+            isBasementLocked ||
+            JSON.stringify(bOv) !== JSON.stringify(prevCommittedBasement)
+          ) {
+            setBasementDraftOverrides(bOv);
+          }
           if (isBasementLocked && !isApplyingRemoteRef.current) {
             const preview = formatBasementPreview(bOv);
             lockCalculation('basement', bOv, preview);

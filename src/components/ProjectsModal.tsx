@@ -14,6 +14,8 @@ import {
   importProjectsFromJson,
 } from '../db/projectsDb';
 import { DecodedCipher, formatCipherString } from '../logic/decodeCipher';
+import { extractBasementOverrides } from './BasementCalculator';
+import { formatBasementPreview } from '../logic/license';
 import {
   X,
   FolderOpen,
@@ -32,6 +34,7 @@ interface ProjectsModalProps {
   currentCipher: DecodedCipher;
   onLoadProject: (cipher: DecodedCipher) => void;
   isCipherLicensed?: boolean;
+  isBasementLicensed?: boolean;
   onRequireCipherLicense?: (message?: string) => void;
 }
 
@@ -41,8 +44,10 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
   currentCipher,
   onLoadProject,
   isCipherLicensed = true,
+  isBasementLicensed = false,
   onRequireCipherLicense,
 }) => {
+  const canUseProjects = isCipherLicensed || isBasementLicensed;
   const [projects, setProjects] = useState<SavedProject[]>([]);
   const [saveName, setSaveName] = useState('');
   const [saveNotes, setSaveNotes] = useState('');
@@ -63,19 +68,25 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
   if (!isOpen) return null;
 
   const handleSave = async () => {
-    if (!isCipherLicensed) {
+    if (!canUseProjects) {
       if (onRequireCipherLicense) {
-        onRequireCipherLicense('Сохранение вариантов в базу проектов доступно после активации ключа расчёта по шифру.');
+        onRequireCipherLicense('Сохранение вариантов в базу проектов доступно после активации ключа расчёта по шифру или подвалу.');
       }
       return;
     }
     if (!saveName.trim()) return;
+    let cipherSnapshot = currentCipher;
+    try {
+      cipherSnapshot = JSON.parse(JSON.stringify(currentCipher)) as DecodedCipher;
+    } catch {
+      cipherSnapshot = currentCipher;
+    }
     await saveProject({
       name: saveName.trim(),
-      cipher: currentCipher,
+      cipher: cipherSnapshot,
       notes: saveNotes.trim(),
     });
-    setStatusMsg('Проект успешно сохранен в локальную базу данных!');
+    setStatusMsg('Проект (включая параметры подвала) успешно сохранен в локальную базу данных!');
     setTimeout(() => setStatusMsg(''), 3000);
     refreshList();
   };
@@ -99,9 +110,9 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
   };
 
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!isCipherLicensed) {
+    if (!canUseProjects) {
       if (onRequireCipherLicense) {
-        onRequireCipherLicense('Импорт проектов доступен после активации ключа расчёта по шифру.');
+        onRequireCipherLicense('Импорт проектов доступен после активации ключа расчёта по шифру или подвалу.');
       }
       return;
     }
@@ -215,19 +226,33 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
             </div>
 
             <div className="space-y-2">
-              {projects.map((proj) => (
+              {projects.map((proj) => {
+                const savedBasementOv = extractBasementOverrides(proj.cipher.overrides);
+                const hasSavedBasement = Object.keys(savedBasementOv).length > 0;
+                const basementSummary = hasSavedBasement
+                  ? formatBasementPreview(savedBasementOv)
+                  : '';
+                return (
                 <div
                   key={proj.id}
                   className="bg-slate-950 p-4 rounded-xl border border-slate-800/80 hover:border-slate-700 transition flex items-center justify-between gap-4"
                 >
                   <div className="space-y-1">
-                    <div className="flex items-center space-x-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-white text-sm">
                         {proj.name}
                       </span>
                       <span className="text-[10px] px-2 py-0.5 rounded bg-blue-950 text-blue-300 font-mono border border-blue-900">
                         {proj.cipher.cityCode}
                       </span>
+                      {hasSavedBasement && (
+                        <span
+                          className="text-[10px] px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 font-mono border border-emerald-800/70"
+                          title={basementSummary || 'Сохранены изменения подвала'}
+                        >
+                          Подвал{basementSummary ? `: ${basementSummary}` : ' сохранён'}
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-slate-400 font-mono">
                       {formatCipherString(proj.cipher)}
@@ -247,9 +272,9 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
                   <div className="flex items-center space-x-2 shrink-0">
                     <button
                       onClick={() => {
-                        if (!isCipherLicensed) {
+                        if (!canUseProjects) {
                           if (onRequireCipherLicense) {
-                            onRequireCipherLicense('Загрузка сохраненного варианта доступна после активации ключа расчёта по шифру.');
+                            onRequireCipherLicense('Загрузка сохраненного варианта доступна после активации ключа расчёта по шифру или подвалу.');
                           }
                           return;
                         }
@@ -269,7 +294,8 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
