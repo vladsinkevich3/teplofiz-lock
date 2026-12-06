@@ -19,7 +19,24 @@ import {
   verifyAdminPanelPassword,
   isWordExportLicensed,
 } from './license';
+import JSZip from 'jszip';
 import { PDF_REFERENCE_CIPHER } from './decodeCipher';
+import { calculateCoursework } from './calculations';
+import {
+  DEFAULT_CREATOR_CONTACT,
+  normalizeTelegramHandle,
+  getSafeTelegramUrl,
+  buildShortName,
+  validateCreatorContactInput,
+  saveLocalCreatorContact,
+  getLocalCreatorContact,
+  saveCreatorContactPreset,
+  getCreatorContactPresets,
+  deleteCreatorContactPreset,
+} from './creatorSettings';
+import { generateHollowCoreConversionDrawingSvg } from '../utils/shibekoDrawings';
+import { buildCourseworkDocxBuffer } from '../export/wordExport';
+import { verifyExcelPassword, verifyWordPassword } from './excelPassword';
 
 function installMemoryLocalStorage() {
   const store = new Map<string, string>();
@@ -204,3 +221,105 @@ test('Пароль скрытой админ-вкладки и доступ к W
   assert.equal(isWordExportLicensed({ cipher: false, basement: true }), false);
   assert.equal(isWordExportLicensed({ cipher: true, basement: true }), true);
 });
+
+test('Настройки контактов автора: валидация Telegram, безопасные URL и профили', () => {
+  const store = installMemoryLocalStorage();
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      localStorage: globalThis.localStorage,
+      dispatchEvent: () => true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  assert.equal(normalizeTelegramHandle('@w_e_r_t_y_1'), '@w_e_r_t_y_1');
+  assert.equal(normalizeTelegramHandle('new_admin_2026'), '@new_admin_2026');
+  assert.equal(normalizeTelegramHandle('https://t.me/alt_account?start=1'), '@alt_account');
+  assert.equal(normalizeTelegramHandle('t.me/test_user'), '@test_user');
+  assert.equal(normalizeTelegramHandle('javascript:alert(1)'), null);
+  assert.equal(normalizeTelegramHandle('ab'), null);
+  assert.equal(normalizeTelegramHandle('bad handle!'), null);
+
+  assert.equal(getSafeTelegramUrl('@alt_account'), 'https://t.me/alt_account');
+  assert.equal(
+    getSafeTelegramUrl('javascript:alert(1)'),
+    `https://t.me/${DEFAULT_CREATOR_CONTACT.telegram.slice(1)}`
+  );
+
+  assert.equal(buildShortName('Иванов Пётр Сергеевич'), 'Иванов П. С.');
+  assert.equal(buildShortName('Сидоров Алексей'), 'Сидоров А.');
+
+  assert.equal(
+    validateCreatorContactInput({
+      fullName: 'Петров Иван Олегович',
+      shortName: 'Петров И. О.',
+      groupName: '11004225',
+      telegram: '@petrov_dev',
+      university: 'БНТУ',
+    }),
+    null
+  );
+  assert.ok(validateCreatorContactInput({ ...DEFAULT_CREATOR_CONTACT, telegram: 'javascript:x' }));
+
+  saveLocalCreatorContact({
+    fullName: 'Петров Иван Олегович',
+    telegram: 'https://t.me/petrov_dev',
+    groupName: '11004225',
+  });
+  const loaded = getLocalCreatorContact();
+  assert.equal(loaded.fullName, 'Петров Иван Олегович');
+  assert.equal(loaded.shortName, 'Петров И. О.');
+  assert.equal(loaded.telegram, '@petrov_dev');
+
+  const presets = saveCreatorContactPreset(loaded, 'Запасной аккаунт');
+  assert.equal(presets.length, 1);
+  assert.equal(getCreatorContactPresets()[0].label, 'Запасной аккаунт');
+  const afterDel = deleteCreatorContactPreset(presets[0].id);
+  assert.equal(afterDel.length, 0);
+  assert.ok(store.size >= 1);
+});
+
+test('Схема приведения пустотной плиты (Рис. 3.2), формат Word и пароли доступа', async () => {
+  assert.equal(await verifyWordPassword('1111304'), true);
+  assert.equal(await verifyWordPassword('0000000'), false);
+  assert.equal(await verifyExcelPassword('V123654'), true);
+  assert.equal(await verifyExcelPassword('wrong'), false);
+
+  const calc = calculateCoursework(PDF_REFERENCE_CIPHER);
+  const svg = generateHollowCoreConversionDrawingSvg(calc);
+  assert.ok(svg.startsWith('<svg'), 'Схема должна быть валидным SVG');
+  assert.ok(svg.includes('Ø '), 'На схеме должен быть диаметр круглой пустоты Ø');
+  assert.ok(svg.includes('h ='), 'На схеме должна быть высота плиты h');
+  assert.ok(svg.includes('a ='), 'На схеме должен быть размер квадратной пустоты a');
+  assert.ok(svg.includes('b₁ ='), 'На схеме должна быть ширина ребра b₁');
+  assert.ok(svg.includes('δп ='), 'На схеме должна быть толщина полки δп');
+  assert.ok(svg.includes('>а)<') && svg.includes('>б)<'), 'На схеме должны быть подписи а) и б)');
+
+  const docxBuf = await buildCourseworkDocxBuffer(calc);
+  const zip = await JSZip.loadAsync(docxBuf);
+  const docXml = await zip.file('word/document.xml')!.async('string');
+  assert.ok(
+    docXml.includes('(рисунок 3.2)') && docXml.includes('многопустотной железобетонной плиты'),
+    'Word-отчёт должен содержать ссылку на рисунок 3.2 со схемой приведения многопустотной плиты'
+  );
+  assert.ok(
+    docXml.includes('Расчетные коэффициенты'),
+    'Таблицы материалов в Word должны иметь объединённую шапку «Расчетные коэффициенты»'
+  );
+  assert.ok(
+    docXml.includes('ИТОГО ПО ОКОННОМУ БЛОКУ'),
+    'Таблица 5.1 в Word должна содержать строку «ИТОГО ПО ОКОННОМУ БЛОКУ»'
+  );
+  assert.ok(
+    docXml.includes('Пример расчета для 1-го этажа'),
+    'Раздел 5 в Word должен содержать подробный пример расчёта для 1-го этажа'
+  );
+  assert.ok(
+    docXml.includes('<w:vMerge'),
+    'Таблица 5.3 в Word должна содержать вертикально объединённые ячейки (<w:vMerge>)'
+  );
+});
+

@@ -370,6 +370,223 @@ export function generateRoofDrawingSvg(calc: FullCourseworkCalculation): string 
 }
 
 /**
+ * Рис. 3.2 — Характерное (а) и расчётное (б) сечение многопустотной плиты
+ * (приведение круглых пустот диаметром d к эквивалентному квадрату со стороной a = √(π·d²/4))
+ */
+export function generateHollowCoreConversionDrawingSvg(calc: FullCourseworkCalculation): string {
+  const hc = calc.roof.hollowCore;
+  const hMm = Math.max(80, hc.height || 220);
+  const dMm = Math.max(30, Math.min(hMm - 16, hc.voidDiameter || 159));
+  const bMm = Math.max(dMm + 12, hc.spacing || 185);
+  const aMm = hc.a_eq > 0 ? hc.a_eq * 1000 : Math.sqrt((Math.PI * dMm * dMm) / 4);
+  const b1Mm = hc.b_rib > 0 ? hc.b_rib * 1000 : Math.max(10, bMm - aMm);
+  const flangeMm =
+    hc.delta_flange_eq > 0 ? hc.delta_flange_eq * 1000 : Math.max(5, (hMm - aMm) / 2);
+  const circGapMm = Math.max(1, bMm - dMm);
+
+  const fmtDimMm = (v: number): string => {
+    const rounded = Math.round(v * 10) / 10;
+    if (Math.abs(rounded - Math.round(rounded)) < 0.05) {
+      return String(Math.round(rounded));
+    }
+    return rounded.toFixed(1).replace('.', ',');
+  };
+
+  const W = 680;
+  const H = 262;
+  const slabTopY = 58;
+  const slabH = 128; // фиксированная визуальная высота плиты для читаемых размеров
+  const slabBotY = slabTopY + slabH;
+  const scale = slabH / hMm;
+
+  // Масштабируем горизонтальные размеры с мягким ограничением, чтобы фрагменты всегда выглядели пропорционально
+  const fragW = 204;
+  const leftX0 = 92;
+  const leftX1 = leftX0 + fragW;
+  const rightX0 = 358;
+  const rightX1 = rightX0 + fragW;
+
+  const midY = (slabTopY + slabBotY) / 2;
+
+  // Относительный горизонтальный шаг пустот (ограничиваем так, чтобы помещалась 1 полная пустота + часть соседней)
+  const rawPitchPx = bMm * scale;
+  const pitchScale = rawPitchPx > 140 ? 140 / rawPitchPx : rawPitchPx < 92 ? 92 / rawPitchPx : 1;
+  const hScale = scale * pitchScale;
+
+  const rPx = Math.max(18, Math.min(slabH * 0.42, (dMm / 2) * scale));
+  const circGapPx = Math.max(18, Math.min(44, circGapMm * hScale));
+  const c1x = leftX0 + 24 + rPx;
+  const c2x = c1x + 2 * rPx + circGapPx;
+
+  const aPxH = Math.max(24, Math.min(slabH - 28, aMm * scale));
+  const aPxW = Math.max(44, Math.min(92, aPxH));
+  const b1Px = Math.max(24, Math.min(54, b1Mm * hScale));
+  const sqTopY = midY - aPxH / 2;
+  const sqBotY = midY + aPxH / 2;
+  const sq1x = rightX0 + 22;
+  const sq2x = sq1x + aPxW + b1Px;
+
+  // Вспомогательная линия обрыва с зигзагом (ГОСТ 2.303)
+  const breakLinePath = (x: number, yTop: number, yBot: number, dir: 1 | -1): string => {
+    const my = (yTop + yBot) / 2;
+    const z = 8;
+    const ext = 10;
+    const dx = dir * 11;
+    return `M ${x.toFixed(1)} ${(yTop - ext).toFixed(1)} L ${x.toFixed(1)} ${(my - z).toFixed(1)} L ${(x + dx).toFixed(1)} ${(my - 2).toFixed(1)} L ${(x - dx).toFixed(1)} ${(my + 2).toFixed(1)} L ${x.toFixed(1)} ${(my + z).toFixed(1)} L ${x.toFixed(1)} ${(yBot + ext).toFixed(1)}`;
+  };
+
+  // Контур клиппинга фрагмента (следует за зигзагом обрыва)
+  const fragClipPath = (x0: number, x1: number): string => {
+    const my = (slabTopY + slabBotY) / 2;
+    const z = 8;
+    const d = 11;
+    return [
+      `M ${x0.toFixed(1)} ${slabTopY.toFixed(1)}`,
+      `L ${x1.toFixed(1)} ${slabTopY.toFixed(1)}`,
+      `L ${x1.toFixed(1)} ${(my - z).toFixed(1)}`,
+      `L ${(x1 + d).toFixed(1)} ${(my - 2).toFixed(1)}`,
+      `L ${(x1 - d).toFixed(1)} ${(my + 2).toFixed(1)}`,
+      `L ${x1.toFixed(1)} ${(my + z).toFixed(1)}`,
+      `L ${x1.toFixed(1)} ${slabBotY.toFixed(1)}`,
+      `L ${x0.toFixed(1)} ${slabBotY.toFixed(1)}`,
+      `L ${x0.toFixed(1)} ${(my + z).toFixed(1)}`,
+      `L ${(x0 + d).toFixed(1)} ${(my + 2).toFixed(1)}`,
+      `L ${(x0 - d).toFixed(1)} ${(my - 2).toFixed(1)}`,
+      `L ${x0.toFixed(1)} ${(my - z).toFixed(1)}`,
+      'Z',
+    ].join(' ');
+  };
+
+  const leftDimX = leftX0 - 30;
+  const botDimY = slabBotY + 30;
+  const rightDimX = rightX1 + 36;
+
+  const circGapX1 = c1x + rPx;
+  const circGapX2 = c2x - rPx;
+
+  const flangeText = fmtDimMm(flangeMm);
+  const aText = fmtDimMm(aMm);
+  const b1Text = fmtDimMm(b1Mm);
+  const hText = fmtDimMm(hMm);
+  const dText = fmtDimMm(dMm);
+  const circGapText = fmtDimMm(circGapMm);
+
+  const topFlangeH = sqTopY - slabTopY;
+  const topFlangeLabelY = topFlangeH >= 20 ? slabTopY + topFlangeH / 2 + 4 : slabTopY - 8;
+  const botFlangeLabelY = topFlangeH >= 20 ? sqBotY + topFlangeH / 2 + 4 : slabBotY + 14;
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
+  <defs>
+    <pattern id="hc-hatch-diag" width="18" height="18" patternUnits="userSpaceOnUse">
+      <path d="M0,18 L18,0 M-4,4 L4,-4 M14,22 L22,14" stroke="#111111" stroke-width="0.75" />
+    </pattern>
+    <clipPath id="hc-clip-left">
+      <path d="${fragClipPath(leftX0, leftX1)}" />
+    </clipPath>
+    <clipPath id="hc-clip-right">
+      <path d="${fragClipPath(rightX0, rightX1)}" />
+    </clipPath>
+  </defs>
+
+  <rect x="0" y="0" width="${W}" height="${H}" fill="#ffffff" />
+
+  <!-- ========== (а) ХАРАКТЕРНОЕ СЕЧЕНИЕ С КРУГЛЫМИ ПУСТОТАМИ ========== -->
+  <g clip-path="url(#hc-clip-left)">
+    <rect x="${(leftX0 - 14).toFixed(1)}" y="${slabTopY}" width="${(fragW + 28).toFixed(1)}" height="${slabH}" fill="url(#hc-hatch-diag)" />
+    <!-- Первая круглая пустота (полная) -->
+    <circle cx="${c1x.toFixed(1)}" cy="${midY.toFixed(1)}" r="${rPx.toFixed(1)}" fill="#ffffff" stroke="#111111" stroke-width="2.4" />
+    <!-- Вторая соседняя круглая пустота (обрезана линией обрыва) -->
+    <circle cx="${c2x.toFixed(1)}" cy="${midY.toFixed(1)}" r="${rPx.toFixed(1)}" fill="#ffffff" stroke="#111111" stroke-width="2.4" />
+  </g>
+  <!-- Толстые верхняя и нижняя грани плиты (а) -->
+  <line x1="${(leftX0 - 3).toFixed(1)}" y1="${slabTopY}" x2="${(leftX1 + 2).toFixed(1)}" y2="${slabTopY}" stroke="#111111" stroke-width="2.8" />
+  <line x1="${(leftX0 - 3).toFixed(1)}" y1="${slabBotY}" x2="${(leftX1 + 2).toFixed(1)}" y2="${slabBotY}" stroke="#111111" stroke-width="2.8" />
+  <!-- Линии обрыва с зигзагом (а) -->
+  <path d="${breakLinePath(leftX0, slabTopY, slabBotY, -1)}" fill="none" stroke="#111111" stroke-width="1.0" />
+  <path d="${breakLinePath(leftX1, slabTopY, slabBotY, 1)}" fill="none" stroke="#111111" stroke-width="1.0" />
+
+  <!-- Размер диаметра Ø d внутри круглой пустоты -->
+  <line x1="${(c1x - rPx).toFixed(1)}" y1="${midY.toFixed(1)}" x2="${(c1x + rPx).toFixed(1)}" y2="${midY.toFixed(1)}" stroke="#111111" stroke-width="0.9" />
+  ${dimTick(c1x - rPx, midY)}
+  ${dimTick(c1x + rPx, midY)}
+  <text x="${c1x.toFixed(1)}" y="${(midY - 5).toFixed(1)}" text-anchor="middle" font-size="12" font-family="Times New Roman, serif" fill="#111111">Ø ${esc(dText)}</text>
+
+  <!-- Левая вертикальная размерная линия: высота плиты h -->
+  <line x1="${leftX0}" y1="${slabTopY}" x2="${leftDimX - 6}" y2="${slabTopY}" stroke="#111111" stroke-width="0.8" />
+  <line x1="${leftX0}" y1="${slabBotY}" x2="${leftDimX - 6}" y2="${slabBotY}" stroke="#111111" stroke-width="0.8" />
+  <line x1="${leftDimX}" y1="${slabTopY - 6}" x2="${leftDimX}" y2="${slabBotY + 6}" stroke="#111111" stroke-width="0.95" />
+  ${dimTick(leftDimX, slabTopY)}
+  ${dimTick(leftDimX, slabBotY)}
+  <text x="${(leftDimX - 8).toFixed(1)}" y="${(midY + 4).toFixed(1)}" text-anchor="end" font-size="12" font-family="Times New Roman, serif" fill="#111111">${esc(hText)}</text>
+
+  <!-- Нижний размер между круглыми пустотами: b - d -->
+  <line x1="${circGapX1.toFixed(1)}" y1="${midY.toFixed(1)}" x2="${circGapX1.toFixed(1)}" y2="${(botDimY + 6).toFixed(1)}" stroke="#111111" stroke-width="0.8" />
+  <line x1="${circGapX2.toFixed(1)}" y1="${midY.toFixed(1)}" x2="${circGapX2.toFixed(1)}" y2="${(botDimY + 6).toFixed(1)}" stroke="#111111" stroke-width="0.8" />
+  <line x1="${(circGapX1 - 6).toFixed(1)}" y1="${botDimY}" x2="${(circGapX2 + 6).toFixed(1)}" y2="${botDimY}" stroke="#111111" stroke-width="0.95" />
+  ${dimTick(circGapX1, botDimY)}
+  ${dimTick(circGapX2, botDimY)}
+  <text x="${((circGapX1 + circGapX2) / 2).toFixed(1)}" y="${(botDimY - 5).toFixed(1)}" text-anchor="middle" font-size="11.5" font-family="Times New Roman, serif" fill="#111111">${esc(circGapText)}</text>
+
+  <!-- Подпись (а) -->
+  <text x="${((leftX0 + leftX1) / 2).toFixed(1)}" y="${H - 18}" text-anchor="middle" font-size="13" font-style="italic" font-family="Times New Roman, serif" fill="#111111">а)</text>
+
+  <!-- ========== (б) РАСЧЕТНОЕ СЕЧЕНИЕ С КВАДРАТНЫМИ ПУСТОТАМИ ========== -->
+  <g clip-path="url(#hc-clip-right)">
+    <rect x="${(rightX0 - 14).toFixed(1)}" y="${slabTopY}" width="${(fragW + 28).toFixed(1)}" height="${slabH}" fill="url(#hc-hatch-diag)" />
+    <!-- Первая эквивалентная квадратная пустота (полная) -->
+    <rect x="${sq1x.toFixed(1)}" y="${sqTopY.toFixed(1)}" width="${aPxW.toFixed(1)}" height="${aPxH.toFixed(1)}" fill="#ffffff" stroke="#111111" stroke-width="2.4" />
+    <!-- Вторая соседняя квадратная пустота (обрезана линией обрыва) -->
+    <rect x="${sq2x.toFixed(1)}" y="${sqTopY.toFixed(1)}" width="${aPxW.toFixed(1)}" height="${aPxH.toFixed(1)}" fill="#ffffff" stroke="#111111" stroke-width="2.4" />
+  </g>
+  <!-- Толстые верхняя и нижняя грани плиты (б) -->
+  <line x1="${(rightX0 - 2).toFixed(1)}" y1="${slabTopY}" x2="${(rightX1 + 3).toFixed(1)}" y2="${slabTopY}" stroke="#111111" stroke-width="2.8" />
+  <line x1="${(rightX0 - 2).toFixed(1)}" y1="${slabBotY}" x2="${(rightX1 + 3).toFixed(1)}" y2="${slabBotY}" stroke="#111111" stroke-width="2.8" />
+  <!-- Линии обрыва с зигзагом (б) -->
+  <path d="${breakLinePath(rightX0, slabTopY, slabBotY, -1)}" fill="none" stroke="#111111" stroke-width="1.0" />
+  <path d="${breakLinePath(rightX1, slabTopY, slabBotY, 1)}" fill="none" stroke="#111111" stroke-width="1.0" />
+
+  <!-- Тонкие штриховые границы участков 2 (пустота) и 1 (ребро) -->
+  <line x1="${sq1x.toFixed(1)}" y1="${(slabTopY - 22).toFixed(1)}" x2="${sq1x.toFixed(1)}" y2="${slabTopY}" stroke="#444444" stroke-width="0.6" stroke-dasharray="3 2" />
+  <line x1="${(sq1x + aPxW).toFixed(1)}" y1="${(slabTopY - 22).toFixed(1)}" x2="${(sq1x + aPxW).toFixed(1)}" y2="${slabTopY}" stroke="#444444" stroke-width="0.6" stroke-dasharray="3 2" />
+  <line x1="${sq2x.toFixed(1)}" y1="${(slabTopY - 22).toFixed(1)}" x2="${sq2x.toFixed(1)}" y2="${slabTopY}" stroke="#444444" stroke-width="0.6" stroke-dasharray="3 2" />
+  <!-- Номера расчётных участков: 2 — через пустоту (R₂), 1 — сплошное ребро (R₁) -->
+  <text x="${(sq1x + aPxW / 2).toFixed(1)}" y="${(slabTopY - 12).toFixed(1)}" text-anchor="middle" font-size="14" font-weight="bold" font-family="Times New Roman, serif" fill="#111111">2</text>
+  <text x="${(sq1x + aPxW + b1Px / 2).toFixed(1)}" y="${(slabTopY - 12).toFixed(1)}" text-anchor="middle" font-size="14" font-weight="bold" font-family="Times New Roman, serif" fill="#111111">1</text>
+
+  <!-- Правая вертикальная размерная цепочка: δп, a, δп -->
+  <line x1="${rightX1}" y1="${slabTopY}" x2="${rightDimX + 8}" y2="${slabTopY}" stroke="#111111" stroke-width="0.8" />
+  <line x1="${rightX1}" y1="${sqTopY.toFixed(1)}" x2="${rightDimX + 8}" y2="${sqTopY.toFixed(1)}" stroke="#111111" stroke-width="0.8" />
+  <line x1="${rightX1}" y1="${sqBotY.toFixed(1)}" x2="${rightDimX + 8}" y2="${sqBotY.toFixed(1)}" stroke="#111111" stroke-width="0.8" />
+  <line x1="${rightX1}" y1="${slabBotY}" x2="${rightDimX + 8}" y2="${slabBotY}" stroke="#111111" stroke-width="0.8" />
+  <line x1="${rightDimX}" y1="${slabTopY - 8}" x2="${rightDimX}" y2="${slabBotY + 8}" stroke="#111111" stroke-width="0.95" />
+  ${dimTick(rightDimX, slabTopY)}
+  ${dimTick(rightDimX, sqTopY)}
+  ${dimTick(rightDimX, sqBotY)}
+  ${dimTick(rightDimX, slabBotY)}
+  <text x="${(rightDimX + 10).toFixed(1)}" y="${topFlangeLabelY.toFixed(1)}" text-anchor="start" font-size="11.5" font-family="Times New Roman, serif" fill="#111111">${esc(flangeText)}</text>
+  <text x="${(rightDimX + 10).toFixed(1)}" y="${(midY + 4).toFixed(1)}" text-anchor="start" font-size="11.5" font-family="Times New Roman, serif" fill="#111111">${esc(aText)}</text>
+  <text x="${(rightDimX + 10).toFixed(1)}" y="${botFlangeLabelY.toFixed(1)}" text-anchor="start" font-size="11.5" font-family="Times New Roman, serif" fill="#111111">${esc(flangeText)}</text>
+
+  <!-- Нижняя горизонтальная размерная цепочка: a и b₁ -->
+  <line x1="${sq1x.toFixed(1)}" y1="${sqBotY.toFixed(1)}" x2="${sq1x.toFixed(1)}" y2="${(botDimY + 6).toFixed(1)}" stroke="#111111" stroke-width="0.8" />
+  <line x1="${(sq1x + aPxW).toFixed(1)}" y1="${sqBotY.toFixed(1)}" x2="${(sq1x + aPxW).toFixed(1)}" y2="${(botDimY + 6).toFixed(1)}" stroke="#111111" stroke-width="0.8" />
+  <line x1="${sq2x.toFixed(1)}" y1="${sqBotY.toFixed(1)}" x2="${sq2x.toFixed(1)}" y2="${(botDimY + 6).toFixed(1)}" stroke="#111111" stroke-width="0.8" />
+  <line x1="${(sq1x - 6).toFixed(1)}" y1="${botDimY}" x2="${(sq2x + 6).toFixed(1)}" y2="${botDimY}" stroke="#111111" stroke-width="0.95" />
+  ${dimTick(sq1x, botDimY)}
+  ${dimTick(sq1x + aPxW, botDimY)}
+  ${dimTick(sq2x, botDimY)}
+  <text x="${(sq1x + aPxW / 2).toFixed(1)}" y="${(botDimY - 5).toFixed(1)}" text-anchor="middle" font-size="11.5" font-family="Times New Roman, serif" fill="#111111">${esc(aText)}</text>
+  <text x="${(sq1x + aPxW + b1Px / 2).toFixed(1)}" y="${(botDimY - 5).toFixed(1)}" text-anchor="middle" font-size="11.5" font-family="Times New Roman, serif" fill="#111111">${esc(b1Text)}</text>
+
+  <!-- Подпись (б) -->
+  <text x="${((rightX0 + rightX1) / 2).toFixed(1)}" y="${H - 18}" text-anchor="middle" font-size="13" font-style="italic" font-family="Times New Roman, serif" fill="#111111">б)</text>
+
+  <!-- Справочная строка обозначений вверху -->
+  <text x="${(W / 2).toFixed(1)}" y="18" text-anchor="middle" font-size="10" font-family="Times New Roman, serif" fill="#333333">Размеры в мм: h = ${esc(hText)}, d = ${esc(dText)}, b = ${esc(fmtDimMm(bMm))}, a = ${esc(aText)}, b₁ = ${esc(b1Text)}, δп = ${esc(flangeText)} (1 — ребро, 2 — пустота)</text>
+</svg>`;
+}
+
+/**
  * Рис. 4.1 — Конструкция перекрытия над техподпольем (ПТП1–ПТП20, по рис. 1.3 Шибеко)
  */
 export function generateBasementSlabDrawingSvg(calc: FullCourseworkCalculation): string {

@@ -65,6 +65,13 @@ import {
   updateLicenseParamsCloud,
 } from './logic/firebaseLicense';
 import { auth, isSignedInAdmin } from './firebase';
+import {
+  CreatorContactInfo,
+  getLocalCreatorContact,
+  getSafeTelegramUrl,
+  subscribeCreatorContactChanges,
+  fetchCreatorContactFromCloud,
+} from './logic/creatorSettings';
 
 const TUNING_OVERRIDE_KEYS: ReadonlyArray<keyof CalculationOverrides> = [
   'wallVaporBarrier',
@@ -194,6 +201,9 @@ export default function App() {
   const [autoCadTarget, setAutoCadTarget] = useState<'wall' | 'roof_void' | 'basement'>('wall');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [adminEditSession, setAdminEditSession] = useState<AdminEditSession | null>(null);
+  const [creatorInfo, setCreatorInfo] = useState<CreatorContactInfo>(() =>
+    getLocalCreatorContact()
+  );
   const toastTimerRef = useRef<number | null>(null);
   const isApplyingRemoteRef = useRef<boolean>(false);
   const isAdminEditModeRef = useRef<boolean>(false);
@@ -246,6 +256,13 @@ export default function App() {
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [openHiddenAdminTab]);
+
+  // Синхронизация контактов автора/администратора (localStorage + однократная загрузка из Firestore)
+  useEffect(() => {
+    const unsub = subscribeCreatorContactChanges((next) => setCreatorInfo(next));
+    void fetchCreatorContactFromCloud();
+    return unsub;
+  }, []);
 
   // Синхронизация статусов лицензий и сброс к демо-примеру при выходе из ключа
   useEffect(() => {
@@ -914,21 +931,15 @@ export default function App() {
     }
   };
 
-  // Экспорт в Microsoft Word (.docx) — открывается напрямую при активации ОБОИХ ключей (Шифр + Подвал)
+  // Экспорт в Microsoft Word (.docx):
+  // - При активации обоих ключей (Шифр + Подвал) или в режиме администратора — скачивание сразу без пароля.
+  // - Иначе (без второго ключа или в демо-режиме) — запрос пароля Word (1111304).
   const handleExportWord = () => {
-    if (!effectiveCipherLicensed) {
-      requireCipherLicense(
-        'Для скачивания отчёта Word (.docx) активируйте оба ключа: сначала ключ на шифр, затем ключ на подвал.'
-      );
+    if (isWordLicensed) {
+      void handleConfirmedExportWord();
       return;
     }
-    if (!effectiveBasementLicensed) {
-      requireBasementLicense(
-        'Для скачивания отчёта Word (.docx) нужны оба ключа — активируйте также ключ для расчёта подвала.'
-      );
-      return;
-    }
-    void handleConfirmedExportWord();
+    setPasswordModalTarget('word');
   };
 
   // Экспорт в Microsoft Word (.docx)
@@ -1297,17 +1308,17 @@ export default function App() {
             «Теплофизика-Калькулятор» — автоматизированное проектирование по СП 2.04.01-2020 и СН 2.04.02-2020
           </span>
           <div className="flex flex-wrap items-center justify-center gap-2 text-slate-400">
-            <span>Белорусский национальный технический университет (БНТУ)</span>
+            <span>{creatorInfo.university} (БНТУ)</span>
             <span className="text-slate-700 hidden sm:inline">•</span>
             <a
-              href="https://t.me/w_e_r_t_y_1"
+              href={getSafeTelegramUrl(creatorInfo.telegram)}
               target="_blank"
               rel="noopener noreferrer"
               data-testid="bottom-author-link"
               className="inline-flex items-center gap-1.5 text-sky-400 hover:text-sky-300 hover:underline transition font-medium"
             >
-              <span>Синькевич В. А.</span>
-              <span className="font-mono text-slate-400">(tg: @w_e_r_t_y_1)</span>
+              <span>{creatorInfo.shortName}</span>
+              <span className="font-mono text-slate-400">(tg: {creatorInfo.telegram})</span>
             </a>
           </div>
         </div>
@@ -1352,13 +1363,16 @@ export default function App() {
         onSuccess={handleLicenseActivated}
       />
 
-      {/* Модальное окно ввода пароля для экспорта Excel (.xlsx) */}
+      {/* Модальное окно ввода пароля для экспорта Excel (.xlsx) или Word (.docx) */}
       <ExcelPasswordModal
         isOpen={passwordModalTarget !== null}
         target={passwordModalTarget ?? 'excel'}
         onClose={() => setPasswordModalTarget(null)}
         onAuthorizedExport={
           passwordModalTarget === 'word' ? handleConfirmedExportWord : handleConfirmedExportExcel
+        }
+        onOpenLicenseModal={() =>
+          openLicenseModal(effectiveCipherLicensed ? 'basement' : 'cipher')
         }
       />
 
@@ -1448,6 +1462,7 @@ export default function App() {
       <InstructionModal
         isOpen={isInstructionModalOpen}
         onClose={() => setIsInstructionModalOpen(false)}
+        creatorInfo={creatorInfo}
       />
     </div>
   );

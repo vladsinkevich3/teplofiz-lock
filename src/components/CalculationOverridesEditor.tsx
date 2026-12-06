@@ -766,7 +766,7 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
             </div>
           )}
 
-          {/* TAB 2: Послойный состав конструкций (защищен паролем V123654) */}
+          {/* TAB 2: Послойный состав конструкций (защищен паролем Vl123654) */}
           {activeTab === 'layers' && (
             !effectiveLayersUnlocked ? (
               <div
@@ -788,7 +788,7 @@ export const CalculationOverridesEditor: React.FC<CalculationOverridesEditorProp
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    if (layersPasswordInput.trim() === 'V123654') {
+                    if (layersPasswordInput.trim() === 'Vl123654') {
                       setIsLayersUnlocked(true);
                       setLayersPasswordError(null);
                     } else {

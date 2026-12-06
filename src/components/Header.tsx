@@ -352,7 +352,7 @@ export const Header: React.FC<HeaderProps> = ({
                             : 'bg-slate-800 text-slate-300 border border-slate-700'
                         }`}
                       >
-                        {isWordLicensed ? 'ОТКРЫТ' : 'НУЖНЫ ОБА КЛЮЧА'}
+                        {isWordLicensed ? 'ОТКРЫТ' : 'ОБА КЛЮЧА / ПАРОЛЬ'}
                       </span>
                     </div>
                     <button
@@ -399,8 +399,8 @@ export const Header: React.FC<HeaderProps> = ({
                     onClick={() => runAndClose(onExportWord)}
                     title={
                       isWordLicensed
-                        ? 'Оба ключа активны — скачивание Word (.docx) открыто'
-                        : 'Для скачивания Word (.docx) активируйте оба ключа: Шифр и Подвал'
+                        ? 'Оба ключа активны — скачивание Word (.docx) открыто без пароля'
+                        : 'Скачивание Word (.docx) доступно по паролю или при активации обоих ключей (Шифр + Подвал)'
                     }
                     className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-medium bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm transition cursor-pointer"
                   >

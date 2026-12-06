@@ -31,9 +31,24 @@ import {
   Download,
 } from 'lucide-react';
 
+import {
+  CreatorContactInfo,
+  getSafeTelegramUrl,
+  sanitizeCreatorContact,
+} from '../logic/creatorSettings';
+
+const FALLBACK_CREATOR_CONTACT: CreatorContactInfo = {
+  fullName: 'Синькевич Владислав Андреевич',
+  shortName: 'Синькевич В. А.',
+  groupName: '11004224',
+  telegram: '@w_e_r_t_y_1',
+  university: 'Белорусский национальный технический университет',
+};
+
 interface InstructionModalProps {
   isOpen: boolean;
   onClose: () => void;
+  creatorInfo?: CreatorContactInfo;
 }
 
 type GuideSectionId =
@@ -68,7 +83,10 @@ const SECTIONS: GuideSection[] = [
 export const InstructionModal: React.FC<InstructionModalProps> = ({
   isOpen,
   onClose,
+  creatorInfo,
 }) => {
+  const contact = creatorInfo ? sanitizeCreatorContact(creatorInfo) : FALLBACK_CREATOR_CONTACT;
+  const telegramUrl = getSafeTelegramUrl(contact.telegram);
   const [activeSection, setActiveSection] = useState<GuideSectionId>('start');
   const contentRef = React.useRef<HTMLElement | null>(null);
 
@@ -289,6 +307,26 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
                     После нажатия <b>«Рассчитать»</b> шифр и геометрия подвала фиксируются за вашим ключом.
                     Для корректировки останутся открыты: толщина утеплителя, <b>пароизоляция</b> (её можно менять сколько угодно раз; при выявлении конденсации введите её вручную — предпочтительно задать <b>свою пароизоляцию</b>), длины контуров и подача/обратка сетей подвала, а также параметры воздухопроницаемости окон.
                   </p>
+                  <div className="pt-1.5 mt-1 border-t border-amber-500/30 flex flex-wrap items-center gap-2 text-[11px] text-amber-100">
+                    <span>
+                      Если вы допустили <b>ошибку при вводе параметров</b> после нажатия «Рассчитать», обратитесь к администратору ({contact.fullName}):
+                    </span>
+                    <a
+                      href={telegramUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border border-sky-400/40 font-mono transition"
+                    >
+                      <span>Telegram: {contact.telegram}</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('faq')}
+                      className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 underline underline-offset-2 font-medium cursor-pointer"
+                    >
+                      <span>Контакты в «Вопросы и ответы»</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -918,18 +956,24 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
                     <div className="text-xs text-slate-200 pl-8 space-y-2">
                       <p>
                         Автор и разработчик расчетного комплекса:{' '}
-                        <b className="text-sky-300 font-semibold">Синькевич Владислав Андреевич</b>,{' '}
-                        студент группы <b className="text-white font-mono">11004224</b> (Белорусский национальный технический университет).
+                        <b className="text-sky-300 font-semibold">{contact.fullName}</b>
+                        {contact.groupName ? (
+                          <>
+                            , студент группы <b className="text-white font-mono">{contact.groupName}</b>
+                          </>
+                        ) : null}{' '}
+                        ({contact.university}).
                       </p>
                       <p className="flex flex-wrap items-center gap-2 text-slate-300">
-                        <span>Для связи, вопросов и предложений:</span>
+                        <span>Для связи, вопросов, предложений и исправления ошибок ввода:</span>
                         <a
-                          href="https://t.me/w_e_r_t_y_1"
+                          href={telegramUrl}
                           target="_blank"
                           rel="noopener noreferrer"
+                          data-testid="faq-author-telegram-link"
                           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 font-mono text-xs transition cursor-pointer"
                         >
-                          <span>Telegram: @w_e_r_t_y_1</span>
+                          <span>Telegram: {contact.telegram}</span>
                         </a>
                       </p>
                     </div>

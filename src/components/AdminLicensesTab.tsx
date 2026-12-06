@@ -97,6 +97,7 @@ import { NumericInput } from './NumericInput';
 import { VaporBarrierEditor } from './VaporBarrierEditor';
 import { CalculationOverridesEditor } from './CalculationOverridesEditor';
 import { BASEMENT_OVERRIDE_KEYS } from './BasementCalculator';
+import { AdminCreatorContactCard } from './AdminCreatorContactCard';
 
 const ADMIN_SESSION_KEY = 'teplofiz_admin_unlocked_v1';
 
@@ -1032,6 +1033,9 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           </button>
         </div>
       ) : null}
+
+      {/* Управление контактами автора / администратора (подвал и «Вопросы и ответы») */}
+      <AdminCreatorContactCard isCloudAdmin={isCloudAdmin} onNotify={notify} />
 
       {/* Сводка */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

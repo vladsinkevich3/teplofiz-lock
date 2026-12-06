@@ -5,7 +5,7 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Lock, X, Eye, EyeOff, FileSpreadsheet, FileText, AlertCircle } from 'lucide-react';
+import { Lock, X, Eye, EyeOff, FileSpreadsheet, FileText, AlertCircle, KeyRound } from 'lucide-react';
 import { verifyExcelPassword, verifyWordPassword } from '../logic/excelPassword';
 
 export type ExportPasswordTarget = 'excel' | 'word';
@@ -15,6 +15,7 @@ interface ExcelPasswordModalProps {
   target?: ExportPasswordTarget;
   onClose: () => void;
   onAuthorizedExport: () => Promise<void> | void;
+  onOpenLicenseModal?: () => void;
 }
 
 const MAX_FAILED_ATTEMPTS = 5;
@@ -25,6 +26,7 @@ export const ExcelPasswordModal: React.FC<ExcelPasswordModalProps> = ({
   target = 'excel',
   onClose,
   onAuthorizedExport,
+  onOpenLicenseModal,
 }) => {
   const isWord = target === 'word';
   const [password, setPassword] = useState('');
@@ -223,6 +225,28 @@ export const ExcelPasswordModal: React.FC<ExcelPasswordModalProps> = ({
             >
               <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
               <span>{errorMessage}</span>
+            </div>
+          )}
+
+          {isWord && (
+            <div className="rounded-xl bg-indigo-950/40 border border-indigo-500/30 px-3.5 py-2.5 text-[11px] text-indigo-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span>
+                Отчёт Word можно скачать <b>по паролю</b> (без второго ключа) либо открыть без пароля, активировав оба ключа: <b>Шифр + Подвал</b>.
+              </span>
+              {onOpenLicenseModal && (
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    onClose();
+                    onOpenLicenseModal();
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-400/40 text-indigo-200 font-semibold shrink-0 self-start sm:self-center cursor-pointer transition disabled:opacity-50"
+                >
+                  <KeyRound className="w-3 h-3" />
+                  <span>Ввести ключи</span>
+                </button>
+              )}
             </div>
           )}
 

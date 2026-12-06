@@ -10,7 +10,6 @@ import {
   PageBorderZOrder,
   PageBreak,
   Paragraph,
-  ShadingType,
   Table,
   TableCell,
   TableLayoutType,
@@ -21,6 +20,7 @@ import {
 } from 'docx';
 import {
   FullCourseworkCalculation,
+  CalculatedLayer,
   CrossSectionTemperaturePoint,
   calculateCoursework,
 } from '../logic/calculations';
@@ -29,6 +29,7 @@ import { WINDOW_AIR_PERMEABILITY_CLASSES } from '../data/normative';
 import {
   generateWallDrawingSvg,
   generateRoofDrawingSvg,
+  generateHollowCoreConversionDrawingSvg,
   generateBasementSlabDrawingSvg,
   generateBasementPlanZonesSvg,
   generateWindowDrawingSvg,
@@ -40,13 +41,23 @@ import { buildWordMathFromFormula } from './wordMath';
 
 const FONT_FAMILY = 'Times New Roman';
 
+/** Строгие чёрно-белые границы таблиц по ГОСТ 2.105-95 / образцу ПЗ БНТУ */
 const TABLE_BORDERS = {
-  top: { style: BorderStyle.SINGLE, size: 6, color: '1E293B' },
-  bottom: { style: BorderStyle.SINGLE, size: 6, color: '1E293B' },
-  left: { style: BorderStyle.SINGLE, size: 6, color: '1E293B' },
-  right: { style: BorderStyle.SINGLE, size: 6, color: '1E293B' },
-  insideHorizontal: { style: BorderStyle.SINGLE, size: 4, color: '64748B' },
-  insideVertical: { style: BorderStyle.SINGLE, size: 4, color: '64748B' },
+  top: { style: BorderStyle.SINGLE, size: 6, color: '000000' },
+  bottom: { style: BorderStyle.SINGLE, size: 6, color: '000000' },
+  left: { style: BorderStyle.SINGLE, size: 6, color: '000000' },
+  right: { style: BorderStyle.SINGLE, size: 6, color: '000000' },
+  insideHorizontal: { style: BorderStyle.SINGLE, size: 4, color: '000000' },
+  insideVertical: { style: BorderStyle.SINGLE, size: 4, color: '000000' },
+};
+
+const NO_BORDERS = {
+  top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  bottom: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  insideHorizontal: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+  insideVertical: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
 };
 
 function fmtNum(val: number | undefined | null, decimals = 2): string {
@@ -59,6 +70,49 @@ function fmtTrim(val: number | undefined | null, maxDec = 4): string {
   return Number(val.toFixed(maxDec)).toString().replace('.', ',');
 }
 
+function isInsLayer(l: CalculatedLayer): boolean {
+  return Boolean(
+    l.name.toLowerCase().includes('утепл') ||
+      l.materialName.toLowerCase().includes('утепл') ||
+      l.materialName.toLowerCase().includes('вата') ||
+      l.materialName.toLowerCase().includes('пенополистирол') ||
+      (l.lambda <= 0.08 && l.thickness >= 0.03)
+  );
+}
+
+function uniqueByMaterial(layers: CalculatedLayer[]): CalculatedLayer[] {
+  const seen = new Set<string>();
+  return layers.filter((l) => {
+    const key = `${l.materialName}_${l.lambda}_${l.mu}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function groupFloorsByWindowClass(
+  floors: Array<{ floor: number; windowClass: string; windowClassRangeText?: string }>
+): string {
+  if (!floors.length) return '';
+  const groups: Array<{ start: number; end: number; label: string }> = [];
+  for (const fl of floors) {
+    const label = fl.windowClassRangeText || fl.windowClass;
+    const last = groups[groups.length - 1];
+    if (last && last.label === label && fl.floor === last.end + 1) {
+      last.end = fl.floor;
+    } else {
+      groups.push({ start: fl.floor, end: fl.floor, label });
+    }
+  }
+  return groups
+    .map((g) =>
+      g.start === g.end
+        ? `на ${g.start}-м этаже — класс ${g.label}`
+        : `на ${g.start}–${g.end}-м этажах — класс ${g.label}`
+    )
+    .join('; ');
+}
+
 function pText(
   text: string,
   opts?: {
@@ -69,20 +123,23 @@ function pText(
     indentFirstLineTwips?: number;
     spaceBeforeTwips?: number;
     spaceAfterTwips?: number;
+    lineTwips?: number;
+    keepNext?: boolean;
     color?: string;
   }
 ): Paragraph {
-  const sizeHalfPt = (opts?.sizePt ?? 12) * 2;
+  const sizeHalfPt = (opts?.sizePt ?? 13) * 2;
   return new Paragraph({
     alignment: opts?.align ?? AlignmentType.JUSTIFIED,
+    keepNext: opts?.keepNext,
     indent:
       opts?.indentFirstLineTwips !== undefined
         ? { firstLine: opts.indentFirstLineTwips }
-        : { firstLine: 709 }, // ~1.25 см по стандарту ПЗ БНТУ
+        : { firstLine: 709 }, // 1,25 см по ГОСТ 2.105-95
     spacing: {
-      before: opts?.spaceBeforeTwips ?? 60,
-      after: opts?.spaceAfterTwips ?? 80,
-      line: 300,
+      before: opts?.spaceBeforeTwips ?? 40,
+      after: opts?.spaceAfterTwips ?? 60,
+      line: opts?.lineTwips ?? 360, // 1,5 межстрочный интервал
     },
     children: [
       new TextRun({
@@ -91,7 +148,7 @@ function pText(
         size: sizeHalfPt,
         bold: opts?.bold,
         italics: opts?.italic,
-        color: opts?.color,
+        color: opts?.color ?? '000000',
       }),
     ],
   });
@@ -105,10 +162,13 @@ function pHeading(text: string, level: 1 | 2 | 3 = 1): Paragraph {
         : level === 2
         ? HeadingLevel.HEADING_2
         : HeadingLevel.HEADING_3,
-    alignment: AlignmentType.LEFT,
+    alignment: level === 1 ? AlignmentType.CENTER : AlignmentType.LEFT,
+    keepNext: true,
+    indent: level === 1 ? { firstLine: 0 } : { firstLine: 709 },
     spacing: {
-      before: level === 1 ? 260 : level === 2 ? 180 : 140,
+      before: level === 1 ? 280 : level === 2 ? 200 : 140,
       after: level === 1 ? 140 : level === 2 ? 100 : 80,
+      line: 300,
     },
     children: [
       new TextRun({
@@ -116,36 +176,80 @@ function pHeading(text: string, level: 1 | 2 | 3 = 1): Paragraph {
         font: FONT_FAMILY,
         size: level === 1 ? 28 : level === 2 ? 26 : 24,
         bold: true,
-        color: '0F172A',
+        color: '000000',
       }),
     ],
   });
 }
 
-function pFormula(formulaText: string, formulaNumber: string, explanation?: string): Paragraph[] {
-  const res: Paragraph[] = [
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { before: 110, after: explanation ? 40 : 110 },
-      children: [
-        buildWordMathFromFormula(formulaText),
-        new TextRun({
-          text: `     ${formulaNumber}`,
-          font: FONT_FAMILY,
-          size: 24,
-          italics: true,
-          color: '334155',
-        }),
-      ],
-    }),
-  ];
+/**
+ * Формула по ГОСТ 2.105-95: безрамочная 3-колоночная таблица
+ * [10% пусто | 78% центрированное OMML <m:oMath> | 12% номер (X.Y) по правому краю]
+ */
+function pFormula(
+  formulaText: string,
+  formulaNumber: string,
+  explanation?: string
+): (Paragraph | Table)[] {
+  const formulaTable = new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    layout: TableLayoutType.FIXED,
+    borders: NO_BORDERS,
+    rows: [
+      new TableRow({
+        cantSplit: true,
+        children: [
+          new TableCell({
+            width: { size: 8, type: WidthType.PERCENTAGE },
+            verticalAlign: VerticalAlign.CENTER,
+            margins: { top: 40, bottom: 40, left: 0, right: 0 },
+            children: [new Paragraph({ children: [] })],
+          }),
+          new TableCell({
+            width: { size: 80, type: WidthType.PERCENTAGE },
+            verticalAlign: VerticalAlign.CENTER,
+            margins: { top: 50, bottom: 50, left: 40, right: 40 },
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.CENTER,
+                spacing: { before: 20, after: 20, line: 260 },
+                children: [buildWordMathFromFormula(formulaText)],
+              }),
+            ],
+          }),
+          new TableCell({
+            width: { size: 12, type: WidthType.PERCENTAGE },
+            verticalAlign: VerticalAlign.CENTER,
+            margins: { top: 40, bottom: 40, left: 40, right: 0 },
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.RIGHT,
+                spacing: { before: 20, after: 20, line: 260 },
+                children: [
+                  new TextRun({
+                    text: formulaNumber,
+                    font: FONT_FAMILY,
+                    size: 24,
+                    color: '000000',
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  });
+
+  const res: (Paragraph | Table)[] = [formulaTable];
   if (explanation) {
     res.push(
       pText(explanation, {
         sizePt: 12,
-        indentFirstLineTwips: 709,
+        indentFirstLineTwips: 0,
         spaceBeforeTwips: 20,
-        spaceAfterTwips: 100,
+        spaceAfterTwips: 90,
+        lineTwips: 320,
       })
     );
   }
@@ -155,13 +259,16 @@ function pFormula(formulaText: string, formulaNumber: string, explanation?: stri
 function pTableCaption(caption: string): Paragraph {
   return new Paragraph({
     alignment: AlignmentType.LEFT,
-    spacing: { before: 160, after: 80 },
+    keepNext: true,
+    indent: { firstLine: 0 },
+    spacing: { before: 160, after: 60, line: 280 },
     children: [
       new TextRun({
         text: caption,
         font: FONT_FAMILY,
         size: 24,
-        bold: true,
+        bold: false,
+        color: '000000',
       }),
     ],
   });
@@ -177,30 +284,94 @@ function makeCell(
     colSpan?: number;
     rowSpan?: number;
     sizePt?: number;
+    widthPct?: number;
   }
 ): TableCell {
-  const fill = opts?.header ? 'E2E8F0' : opts?.result ? 'DCFCE7' : undefined;
   return new TableCell({
+    width:
+      opts?.widthPct !== undefined
+        ? { size: opts.widthPct, type: WidthType.PERCENTAGE }
+        : undefined,
     columnSpan: opts?.colSpan,
     rowSpan: opts?.rowSpan,
     verticalAlign: VerticalAlign.CENTER,
-    shading: fill ? { type: ShadingType.CLEAR, color: 'auto', fill } : undefined,
-    margins: { top: 60, bottom: 60, left: 80, right: 80 },
+    margins: { top: 55, bottom: 55, left: 75, right: 75 },
     children: [
       new Paragraph({
         alignment: opts?.align ?? AlignmentType.CENTER,
-        spacing: { before: 20, after: 20, line: 240 },
+        spacing: { before: 15, after: 15, line: 240 },
         children: [
           new TextRun({
             text,
             font: FONT_FAMILY,
-            size: (opts?.sizePt ?? 10) * 2,
+            size: (opts?.sizePt ?? 10.5) * 2,
             bold: opts?.bold || opts?.header || opts?.result,
+            color: '000000',
           }),
         ],
       }),
     ],
   });
+}
+
+/**
+ * 5-колоночная таблица теплотехнических характеристик материалов с 2-строчной объединённой шапкой
+ * (по образцу PDF стр. 8, 16, 32 — Таблицы 2.1, 3.1, 4.1).
+ */
+function makeMaterialsWordTable(
+  caption: string,
+  layers: CalculatedLayer[],
+  exploitationCondition: string
+): (Paragraph | Table)[] {
+  const uniqueMaterials = uniqueByMaterial(layers);
+  return [
+    pTableCaption(caption),
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      layout: TableLayoutType.FIXED,
+      borders: TABLE_BORDERS,
+      rows: [
+        new TableRow({
+          tableHeader: true,
+          cantSplit: true,
+          children: [
+            makeCell('Наименование материала', { header: true, rowSpan: 2, widthPct: 37 }),
+            makeCell('Плотность ρ, кг/м³', { header: true, rowSpan: 2, widthPct: 14 }),
+            makeCell(
+              `Расчетные коэффициенты (при условиях эксплуатации ${exploitationCondition})`,
+              { header: true, colSpan: 3, widthPct: 49 }
+            ),
+          ],
+        }),
+        new TableRow({
+          tableHeader: true,
+          cantSplit: true,
+          children: [
+            makeCell('Теплопроводности λ, Вт/(м·°С)', { header: true, sizePt: 9.5, widthPct: 16 }),
+            makeCell('Теплоусвоения s, Вт/(м²·°С)', { header: true, sizePt: 9.5, widthPct: 16 }),
+            makeCell('Паропроницаемости μ, мг/(м·ч·Па)', {
+              header: true,
+              sizePt: 9.5,
+              widthPct: 17,
+            }),
+          ],
+        }),
+        ...uniqueMaterials.map(
+          (l) =>
+            new TableRow({
+              cantSplit: true,
+              children: [
+                makeCell(l.materialName, { align: AlignmentType.LEFT, sizePt: 10 }),
+                makeCell(l.density !== undefined ? `${l.density}` : '—', { sizePt: 10 }),
+                makeCell(fmtTrim(l.lambda, 4), { sizePt: 10 }),
+                makeCell(fmtTrim(l.s, 2), { sizePt: 10 }),
+                makeCell(fmtTrim(l.mu, 6), { sizePt: 10 }),
+              ],
+            })
+        ),
+      ],
+    }),
+  ];
 }
 
 async function makeDrawingBlocks(
@@ -213,11 +384,12 @@ async function makeDrawingBlocks(
   if (!pngBytes) {
     return [];
   }
-  const targetWidthPt = 580;
+  const targetWidthPt = 560;
   const targetHeightPt = Math.round((targetWidthPt * heightPx) / widthPx);
   return [
     new Paragraph({
       alignment: AlignmentType.CENTER,
+      keepNext: true,
       spacing: { before: 120, after: 40 },
       children: [
         new ImageRun({
@@ -232,13 +404,13 @@ async function makeDrawingBlocks(
     }),
     new Paragraph({
       alignment: AlignmentType.CENTER,
-      spacing: { before: 20, after: 140 },
+      spacing: { before: 20, after: 140, line: 260 },
       children: [
         new TextRun({
           text: caption,
           font: FONT_FAMILY,
-          size: 22,
-          italics: true,
+          size: 24,
+          color: '000000',
         }),
       ],
     }),
@@ -247,7 +419,7 @@ async function makeDrawingBlocks(
 
 /**
  * Создает документ Microsoft Word (.docx) со всей пояснительной запиской,
- * подробными пошаговыми формулами, чертежами Шибеко и всеми таблицами в структуре листа «В_отчет».
+ * строгими ч/б таблицами ГОСТ 2.105-95, нативными формулами OMML и векторными схемами.
  */
 export async function buildCourseworkWordDocument(
   calc: FullCourseworkCalculation
@@ -279,6 +451,72 @@ export async function buildCourseworkWordDocument(
   const e_n_ot = wall.crossSectionProfile[wall.crossSectionProfile.length - 1]?.e_partial ?? 475.8;
   const E_n_ot = wall.crossSectionProfile[wall.crossSectionProfile.length - 1]?.E_sat ?? 566.43;
 
+  const rZvpW = cipher.overrides?.hollowCoreSlab?.R_zvp ?? 0.15;
+  const concreteLambda =
+    cipher.overrides?.hollowCoreSlab?.concreteLambda ??
+    (internalConditions.exploitationConditions === 'А' ? 1.92 : 2.04);
+
+  const buildRpSumExpr = (
+    layers: CalculatedLayer[],
+    roofSlabInfo?: typeof roof.hollowCore
+  ): string =>
+    layers
+      .map((l) =>
+        l.isVaporBarrier
+          ? fmtTrim(l.R_p, 3)
+          : roofSlabInfo && (l.isHollowSlab || l.name.toLowerCase().includes('плита'))
+          ? `2·${fmtTrim((roofSlabInfo.height - roofSlabInfo.voidDiameter) / 2000, 3)}/${fmtTrim(l.mu, 4)}${
+              roofSlabInfo.airGapMuMode === 'mu_1'
+                ? ` + ${fmtTrim(roofSlabInfo.voidDiameter / 1000, 3)}/1`
+                : ''
+            }`
+          : l.mu > 0
+          ? `${fmtTrim(l.thickness, 4)}/${fmtTrim(l.mu, 4)}`
+          : '0'
+      )
+      .join(' + ');
+
+  const wallRNonInsExpr = wall.layers
+    .filter((l) => !isInsLayer(l))
+    .map((l) => `${fmtTrim(l.thickness, 4)}/${fmtTrim(l.lambda, 4)}`)
+    .join(' + ');
+
+  const wallDExpr = wall.layers
+    .map((l) => `${fmtNum(l.R, 3)}·${fmtTrim(l.s, 2)}`)
+    .join(' + ');
+
+  const roofNonInsNonSlab = roof.layers.filter(
+    (l) => !isInsLayer(l) && !l.isHollowSlab && !l.name.toLowerCase().includes('плита')
+  );
+  const roofFlangeR = +(roof.hollowCore.delta_flange_actual / roof.hollowCore.concreteLambda).toFixed(3);
+  const roofDExpr = roof.layers
+    .flatMap((l) => {
+      if (l.isHollowSlab || l.name.toLowerCase().includes('плита')) {
+        const flTerm = `${fmtNum(roofFlangeR, 3)}·${fmtTrim(roof.hollowCore.concreteS, 2)}`;
+        return [flTerm, flTerm];
+      }
+      if (l.isAirGap || l.materialName.toLowerCase().includes('воздушная прослойка')) {
+        return [];
+      }
+      return [`${fmtNum(l.R, 3)}·${fmtTrim(l.s, 2)}`];
+    })
+    .join(' + ');
+
+  const makeLayerCompositionList = (layers: CalculatedLayer[]): Paragraph[] =>
+    layers.map((l, idx) => {
+      const mm =
+        l.thickness * 1000 < 10
+          ? fmtTrim(l.thickness * 1000, 2)
+          : String(Math.round(l.thickness * 1000));
+      const numLabel = l.isVaporBarrier ? `${idx + 1} (ПИ)` : `${idx + 1}`;
+      return pText(
+        `${numLabel}. ${l.name} — ${l.materialName}, δ_${idx + 1} = ${fmtTrim(l.thickness, 4)} м (${mm} мм)${
+          l.isVaporBarrier ? `, R_п = ${fmtTrim(l.R_p, 3)} м²·ч·Па/мг` : ''
+        }${idx === layers.length - 1 ? '.' : ';'}`,
+        { sizePt: 12, spaceBeforeTwips: 15, spaceAfterTwips: 15, lineTwips: 300 }
+      );
+    });
+
   const makeStepByStepMoistureEquations = (
     profilePts: CrossSectionTemperaturePoint[],
     t_v: number,
@@ -288,14 +526,15 @@ export async function buildCourseworkWordDocument(
     e_out: number,
     R_p: number,
     sectionPrefix: string
-  ): Paragraph[] => {
+  ): (Paragraph | Table)[] => {
     const pts = profilePts.length > 2 ? profilePts.slice(1, profilePts.length - 1) : profilePts;
-    const blocks: Paragraph[] = [];
+    const blocks: (Paragraph | Table)[] = [];
     blocks.push(
-      pText('Пошаговый расчет температур t_x и давлений насыщенного водяного пара E_x по сечениям:', {
-        bold: true,
-        sizePt: 11,
-        indentFirstLineTwips: 0,
+      pText('Определение температур t_x и максимального парциального давления водяного пара E_x по сечениям:', {
+        bold: false,
+        sizePt: 12,
+        spaceBeforeTwips: 60,
+        spaceAfterTwips: 30,
       })
     );
     pts.forEach((pt, idx) => {
@@ -309,10 +548,11 @@ export async function buildCourseworkWordDocument(
       );
     });
     blocks.push(
-      pText('Пошаговый расчет парциального давления водяного пара e_x по сечениям:', {
-        bold: true,
-        sizePt: 11,
-        indentFirstLineTwips: 0,
+      pText('Определение фактического парциального давления водяного пара e_x по сечениям:', {
+        bold: false,
+        sizePt: 12,
+        spaceBeforeTwips: 60,
+        spaceAfterTwips: 30,
       })
     );
     pts.forEach((pt, idx) => {
@@ -346,6 +586,10 @@ export async function buildCourseworkWordDocument(
   const showRoofDual = Boolean(roof.vaporBarrier && noVbCalc);
   const showBasementDual = Boolean(basement.vaporBarrier && noVbCalc);
 
+  /**
+   * 4-колоночная таблица тепловлажностного режима по образцу PDF (стр. 14, 22, 39):
+   * Сечение | Температура t_x, °C | Максимальное парциальное давление E_x, Па | Парциальное давление e_x, Па
+   */
   const makeProfileWordTable = (
     caption: string,
     profilePts: typeof wall.crossSectionProfile,
@@ -382,139 +626,158 @@ export async function buildCourseworkWordDocument(
         rows: [
           new TableRow({
             tableHeader: true,
+            cantSplit: true,
             children: [
-              makeCell('№ пл.', { header: true }),
-              makeCell('Наименование расчетной плоскости / границы слоя', { header: true }),
-              makeCell('x, мм', { header: true }),
-              makeCell('ΣR_i, м²·°C/Вт', { header: true }),
-              makeCell('t_x (зима), °C', { header: true }),
-              makeCell('t_x (отоп.), °C', { header: true }),
-              makeCell('e_x, Па', { header: true }),
-              makeCell('E_x, Па', { header: true }),
-              makeCell('E_x − e_x, Па', { header: true }),
-              makeCell('Условие e_x ≤ E_x', { header: true }),
+              makeCell('Сечение', { header: true, widthPct: 16 }),
+              makeCell('Температура t_x, °C', { header: true, widthPct: 24 }),
+              makeCell('Максимальное парциальное давление E_x, Па', { header: true, widthPct: 32 }),
+              makeCell('Парциальное давление e_x, Па', { header: true, widthPct: 28 }),
             ],
           }),
-          ...profilePts.map((pt, idx) => {
-            const isCond = pt.delta_margin < 0 && idx > 0 && idx < profilePts.length - 1;
+          ...innerPts.map((pt, idx) => {
+            const label = `${idx + 1}${pt.isVaporBarrier ? ' (ПИ)' : pt.isInsulationMidpoint ? ' (сер.)' : ''}`;
+            const isCond = pt.delta_margin < 0;
             return new TableRow({
+              cantSplit: true,
               children: [
-                makeCell(
-                  idx === 0
-                    ? 'Воздух вн.'
-                    : idx === profilePts.length - 1
-                      ? 'Воздух нар.'
-                      : `${idx}${pt.isVaporBarrier ? ' (ПИ)' : pt.isInsulationMidpoint ? ' (сер.)' : ''}`,
-                  { bold: Boolean(pt.isVaporBarrier || pt.isInsulationMidpoint), sizePt: 9 }
-                ),
-                makeCell(pt.planeName, { align: AlignmentType.LEFT, sizePt: 9 }),
-                makeCell(`${Math.round(pt.coord_x_mm)}`, { sizePt: 9 }),
-                makeCell(fmtNum(pt.R_cumulative, 3), { sizePt: 9 }),
-                makeCell(fmtNum(pt.temp_winter, 2), { sizePt: 9 }),
-                makeCell(fmtNum(pt.temp_heating, tempDec), { bold: true, sizePt: 9 }),
-                makeCell(fmtNum(pt.e_partial, 2), { bold: true, sizePt: 9 }),
-                makeCell(fmtNum(pt.E_sat, 1), { bold: true, sizePt: 9 }),
-                makeCell(fmtNum(pt.delta_margin, 2), {
-                  result: idx > 0 && idx < profilePts.length - 1 && pt.delta_margin > 0,
-                  sizePt: 9,
-                }),
-                makeCell(isCond ? 'e_x > E_x ✗' : 'e_x ≤ E_x ✓', {
-                  result: !isCond,
-                  bold: true,
-                  sizePt: 9,
-                }),
+                makeCell(label, { bold: Boolean(pt.isVaporBarrier || isCond), sizePt: 10.5 }),
+                makeCell(fmtNum(pt.temp_heating, tempDec), { sizePt: 10.5 }),
+                makeCell(fmtNum(pt.E_sat, 1), { sizePt: 10.5 }),
+                makeCell(fmtNum(pt.e_partial, 2), { bold: isCond, sizePt: 10.5 }),
               ],
             });
           }),
         ],
       }),
-      pText(conclusionText),
+      pText(conclusionText, { sizePt: 12, spaceBeforeTwips: 80 }),
     ];
   };
 
   const children: (Paragraph | Table)[] = [];
 
   // =========================================================================
-  // ТИТУЛЬНЫЙ ЛИСТ БНТУ
+  // ТИТУЛЬНЫЙ ЛИСТ БНТУ (по образцу PDF стр. 1)
   // =========================================================================
   children.push(
     pText('МИНИСТЕРСТВО ОБРАЗОВАНИЯ РЕСПУБЛИКИ БЕЛАРУСЬ', {
-      bold: true,
-      sizePt: 12,
+      bold: false,
+      sizePt: 13,
       align: AlignmentType.CENTER,
       indentFirstLineTwips: 0,
       spaceAfterTwips: 40,
+      lineTwips: 280,
     }),
     pText('БЕЛОРУССКИЙ НАЦИОНАЛЬНЫЙ ТЕХНИЧЕСКИЙ УНИВЕРСИТЕТ', {
       bold: true,
-      sizePt: 12,
+      sizePt: 13,
       align: AlignmentType.CENTER,
       indentFirstLineTwips: 0,
-      spaceAfterTwips: 40,
+      spaceAfterTwips: 60,
+      lineTwips: 280,
     }),
     pText('Факультет энергетического строительства', {
-      sizePt: 12,
+      sizePt: 13,
       align: AlignmentType.CENTER,
       indentFirstLineTwips: 0,
       spaceAfterTwips: 40,
+      lineTwips: 280,
     }),
     pText('Кафедра «Теплогазоснабжение и вентиляция»', {
-      sizePt: 12,
+      sizePt: 13,
       align: AlignmentType.CENTER,
       indentFirstLineTwips: 0,
-      spaceAfterTwips: 600,
+      spaceAfterTwips: 900,
+      lineTwips: 280,
     }),
-    pText('РАСЧЕТНО-ПОЯСНИТЕЛЬНАЯ ЗАПИСКА', {
+    pText('КУРСОВАЯ РАБОТА', {
       bold: true,
       sizePt: 18,
       align: AlignmentType.CENTER,
       indentFirstLineTwips: 0,
-      spaceBeforeTwips: 360,
+      spaceBeforeTwips: 420,
       spaceAfterTwips: 120,
+      lineTwips: 280,
     }),
-    pText('к курсовой работе по дисциплине «Строительная теплофизика»', {
+    pText('по дисциплине «Строительная теплофизика»', {
+      bold: false,
+      sizePt: 14,
+      align: AlignmentType.CENTER,
+      indentFirstLineTwips: 0,
+      spaceAfterTwips: 120,
+      lineTwips: 280,
+    }),
+    pText('Теплотехнический расчёт наружных ограждений здания', {
       bold: true,
       sizePt: 14,
       align: AlignmentType.CENTER,
       indentFirstLineTwips: 0,
-      spaceAfterTwips: 80,
+      spaceAfterTwips: 160,
+      lineTwips: 280,
     }),
     pText(
-      `Тема: «Теплотехнический и тепловлажностный расчет наружных ограждающих конструкций здания (${internalConditions.buildingTypeName}, г. ${climate.name})»`,
+      `Шифр задания: ${cipher.rawCipher}`,
       {
-        sizePt: 13,
-        align: AlignmentType.CENTER,
-        indentFirstLineTwips: 0,
-        spaceAfterTwips: 240,
-      }
-    ),
-    pText(
-      `Шифр задания: ${cipher.rawCipher} (Город: ${climate.name} [${cipher.cityCode}], этажей: ${cipher.floorsCount}, стена: ${cipher.wallCode}, покрытие: ${cipher.roofCode}, ПТП: ${cipher.basementCode}, утеплитель: ${cipher.insulationCode}, окно: ${cipher.windowCode})`,
-      {
-        bold: true,
         sizePt: 12,
         align: AlignmentType.CENTER,
         indentFirstLineTwips: 0,
-        spaceAfterTwips: 700,
+        spaceAfterTwips: 1100,
+        lineTwips: 280,
       }
     ),
-    pText(`Выполнил студент гр. ${cipher.groupName || '11004224'}: ${cipher.studentName || '________________________'}`, {
-      sizePt: 12,
-      align: AlignmentType.RIGHT,
-      indentFirstLineTwips: 0,
-      spaceAfterTwips: 120,
-    }),
-    pText('Проверил преподаватель: __________________', {
-      sizePt: 12,
-      align: AlignmentType.RIGHT,
-      indentFirstLineTwips: 0,
-      spaceAfterTwips: 700,
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      layout: TableLayoutType.FIXED,
+      borders: NO_BORDERS,
+      rows: [
+        new TableRow({
+          children: [
+            new TableCell({
+              width: { size: 48, type: WidthType.PERCENTAGE },
+              children: [new Paragraph({ children: [] })],
+            }),
+            new TableCell({
+              width: { size: 52, type: WidthType.PERCENTAGE },
+              children: [
+                pText(`Выполнил: студент группы ${cipher.groupName || '11004224'}`, {
+                  sizePt: 12,
+                  align: AlignmentType.LEFT,
+                  indentFirstLineTwips: 0,
+                  spaceAfterTwips: 20,
+                  lineTwips: 280,
+                }),
+                pText(`${cipher.studentName || '________________________'}`, {
+                  sizePt: 12,
+                  align: AlignmentType.LEFT,
+                  indentFirstLineTwips: 0,
+                  spaceAfterTwips: 180,
+                  lineTwips: 280,
+                }),
+                pText('Проверил: доцент, к. т. н.', {
+                  sizePt: 12,
+                  align: AlignmentType.LEFT,
+                  indentFirstLineTwips: 0,
+                  spaceAfterTwips: 20,
+                  lineTwips: 280,
+                }),
+                pText(cipher.reviewerName || 'Крутилин Антон Борисович', {
+                  sizePt: 12,
+                  align: AlignmentType.LEFT,
+                  indentFirstLineTwips: 0,
+                  spaceAfterTwips: 40,
+                  lineTwips: 280,
+                }),
+              ],
+            }),
+          ],
+        }),
+      ],
     }),
     pText(`Минск ${new Date().getFullYear()}`, {
-      bold: true,
-      sizePt: 12,
+      bold: false,
+      sizePt: 13,
       align: AlignmentType.CENTER,
       indentFirstLineTwips: 0,
+      spaceBeforeTwips: 1400,
     }),
     new Paragraph({ children: [new PageBreak()] })
   );
@@ -525,7 +788,7 @@ export async function buildCourseworkWordDocument(
   children.push(
     pHeading('ВВЕДЕНИЕ', 1),
     pText(
-      `В настоящей курсовой работе выполнен теплотехнический и тепловлажностный расчет наружных ограждающих конструкций многоэтажного здания (${internalConditions.buildingTypeName}, количество этажей N = ${cipher.floorsCount}, расчетная высота здания H = ${fmtNum(win.H_building, 1)} м) для климатических условий пункта строительства — г. ${climate.name} (${climate.region}).`
+      `В настоящей курсовой работе выполнен теплотехнический и тепловлажностный расчет наружных ограждающих конструкций многоэтажного здания (${internalConditions.buildingTypeName}, количество этажей N = ${cipher.floorsCount}, расчетная высота здания H = ${fmtNum(win.H_building, 2)} м) для климатических условий пункта строительства — г. ${climate.name} (${climate.region}).`
     ),
     pText(
       'Все расчеты выполнены в соответствии с действующими техническими нормативными правовыми актами Республики Беларусь: СП 2.04.01-2020 «Строительная теплотехника», СН 2.04.02-2020 «Здания и сооружения. Энергетическая эффективность», СП 2.04.04-2026 «Строительная климатология», СТБ 939-2013 «Окна и балконные двери для зданий и сооружений», а также учебно-методическим пособием БНТУ (А. С. Шибеко, 2018).'
@@ -533,14 +796,14 @@ export async function buildCourseworkWordDocument(
   );
 
   // =========================================================================
-  // РАЗДЕЛ 1. ИСХОДНЫЕ КЛИМАТИЧЕСКИЕ И ТЕПЛОТЕХНИЧЕСКИЕ ДАННЫЕ (ТАБЛ. 1.1 И 1.2)
+  // РАЗДЕЛ 1. ИСХОДНЫЕ КЛИМАТИЧЕСКИЕ И ТЕПЛОТЕХНИЧЕСКИЕ ДАННЫЕ (PDF стр. 5–6)
   // =========================================================================
   children.push(
-    pHeading('1. ВЫБОР ИСХОДНЫХ КЛИМАТИЧЕСКИХ И ТЕПЛОТЕХНИЧЕСКИХ ДАННЫХ', 1),
+    pHeading('1. ВЫБОР РАСЧЕТНЫХ ПАРАМЕТРОВ НАРУЖНОГО И ВНУТРЕННЕГО ВОЗДУХА', 1),
     pText(
-      `Пункт строительства — г. ${climate.name} (ближайшая опорная метеостанция — ${climate.nearestStation}). Климатические параметры наружного воздуха по СП 2.04.04-2026 сведены в таблицу 1.1 (в точном соответствии с листом «В_отчет»).`
+      `Пункт строительства — г. ${climate.name} (ближайшая опорная метеостанция — ${climate.nearestStation}). Расчетные параметры наружного воздуха по СП 2.04.04-2026 сведены в таблицу 1.1.`
     ),
-    pTableCaption('Таблица 1.1 – Климатические параметры пункта строительства (СН 2.04.02-2020 / СП 2.04.04-2026)'),
+    pTableCaption('Таблица 1.1 – Расчетные параметры наружного воздуха'),
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       layout: TableLayoutType.FIXED,
@@ -548,85 +811,64 @@ export async function buildCourseworkWordDocument(
       rows: [
         new TableRow({
           tableHeader: true,
+          cantSplit: true,
           children: [
-            makeCell('Параметры наружного климата', { header: true }),
-            makeCell('Обозначение', { header: true }),
-            makeCell('Числовые значения', { header: true }),
-            makeCell('Нормативный источник (СП 2.04.04-2026 / СП 2.04.01-2020)', { header: true }),
+            makeCell('Наименование параметра', { header: true, widthPct: 54 }),
+            makeCell('Значение', { header: true, widthPct: 18 }),
+            makeCell('Источник (СП 2.04.04-2026)', { header: true, widthPct: 28 }),
           ],
         }),
         ...[
           [
-            'Температура воздуха наиболее холодных суток обеспеченностью 0,98, °C',
-            't_х.с^(0,98)',
-            fmtNum(climate.t_coldest_day_098, 1),
-            'СП 2.04.04-2026, табл. 5.1, графа 3',
+            'Температура воздуха наиболее холодных суток обеспеченностью 0,98, t_х.с^(0,98)',
+            `${fmtNum(climate.t_coldest_day_098, 1)} °C`,
+            'табл. 4.1',
           ],
           [
-            'Температура воздуха наиболее холодных суток обеспеченностью 0,92, °C',
-            't_х.с^(0,92)',
-            fmtNum(climate.t_coldest_day_092, 1),
-            'СП 2.04.04-2026, табл. 5.1, графа 4',
+            'Температура воздуха наиболее холодных суток обеспеченностью 0,92, t_х.с^(0,92)',
+            `${fmtNum(climate.t_coldest_day_092, 1)} °C`,
+            'табл. 4.1',
           ],
           [
-            'Температура воздуха наиболее холодной пятидневки обеспеченностью 0,98, °C',
-            't_х.п^(0,98)',
-            fmtNum(climate.t_coldest_5days_098, 1),
-            'СП 2.04.04-2026, табл. 5.1, графа 5',
+            'Температура воздуха наиболее холодной пятидневки обеспеченностью 0,92, t_х.5^(0,92)',
+            `${fmtNum(climate.t_coldest_5days_092, 1)} °C`,
+            'табл. 4.1',
           ],
           [
-            'Температура воздуха наиболее холодной пятидневки обеспеченностью 0,92, °C',
-            't_х.п^(0,92)',
-            fmtNum(climate.t_coldest_5days_092, 1),
-            'СП 2.04.04-2026, табл. 5.1, графа 6',
+            'Средняя скорость ветра за три наиболее холодных месяца, v_ср',
+            `${fmtNum(climate.wind_speed_winter, 1)} м/с`,
+            'табл. 4.5',
           ],
           [
-            'Температура воздуха наиболее холодных трёх суток обеспеченностью 0,92, °C',
-            't_х.тр.с^(0,92)',
-            fmtNum(t_3days_092, 1),
-            'СП 2.04.01-2020, табл. 6.3 (расчетная)',
+            'Средняя температура воздуха за отопительный период, t_н^(ср.от)',
+            `${fmtNum(climate.t_heating_period, 1)} °C`,
+            'табл. 4.2',
           ],
           [
-            'Средняя скорость ветра за три наиболее холодных месяца, м/с',
-            'v_ср',
-            fmtNum(climate.wind_speed_winter, 1),
-            'СП 2.04.04-2026, табл. 5.1, графа 19',
-          ],
-          [
-            'Средняя температура воздуха за отопительный период, °C',
-            't_н.от',
-            fmtNum(climate.t_heating_period, 1),
-            'СП 2.04.04-2026, табл. 5.1, графа 11',
-          ],
-          [
-            'Продолжительность отопительного периода, сут.',
-            'z_от',
-            fmtNum(climate.duration_heating_period, 0),
-            'СП 2.04.04-2026, табл. 5.1, графа 12',
-          ],
-          [
-            'Средняя относительная влажность воздуха за отопительный период, %',
-            'φ_н.от',
-            fmtNum(climate.rh_heating_period, 0),
-            'СП 2.04.04-2026, табл. 5.1, графа 15',
+            'Средняя относительная влажность воздуха за отопительный период, φ_н.от',
+            `${fmtNum(climate.rh_heating_period, 0)} %`,
+            'табл. 4.3',
           ],
         ].map(
-          ([label, sym, val, src]) =>
+          ([label, val, src]) =>
             new TableRow({
+              cantSplit: true,
               children: [
-                makeCell(label, { align: AlignmentType.LEFT }),
-                makeCell(sym),
-                makeCell(val, { bold: true }),
-                makeCell(src, { align: AlignmentType.LEFT }),
+                makeCell(label, { align: AlignmentType.LEFT, sizePt: 10.5 }),
+                makeCell(val, { sizePt: 10.5 }),
+                makeCell(src, { sizePt: 10.5 }),
               ],
             })
         ),
       ],
     }),
     pText(
-      `Расчетные параметры внутреннего воздуха для здания «${internalConditions.buildingTypeName}» и нормативные теплотехнические показатели ограждающих конструкций сведены в таблицу 1.2.`
+      `Дополнительно для справки: продолжительность отопительного периода z_от = ${fmtNum(climate.duration_heating_period, 0)} сут., температура наиболее холодной пятидневки обеспеченностью 0,98 — t_х.5^(0,98) = ${fmtNum(climate.t_coldest_5days_098, 1)} °C, температура наиболее холодных трёх суток обеспеченностью 0,92 — t_х.тр.с^(0,92) = ${fmtNum(t_3days_092, 1)} °C (СП 2.04.01-2020, табл. 6.3).`
     ),
-    pTableCaption('Таблица 1.2 – Параметры микроклимата помещений и нормативные требования (СН 2.04.02-2020 / СП 2.04.01-2020)'),
+    pText(
+      `Расчетные параметры внутреннего воздуха для здания «${internalConditions.buildingTypeName}» приведены в таблице 1.2.`
+    ),
+    pTableCaption('Таблица 1.2 – Расчетные параметры внутреннего воздуха'),
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       layout: TableLayoutType.FIXED,
@@ -634,196 +876,139 @@ export async function buildCourseworkWordDocument(
       rows: [
         new TableRow({
           tableHeader: true,
+          cantSplit: true,
           children: [
-            makeCell('Параметр микроклимата и теплозащиты', { header: true }),
-            makeCell('Обозначение', { header: true }),
-            makeCell('Значение', { header: true }),
-            makeCell('Нормативный источник', { header: true }),
+            makeCell('Наименование параметра', { header: true, widthPct: 54 }),
+            makeCell('Значение', { header: true, widthPct: 18 }),
+            makeCell('Источник (СП 2.04.01-2020)', { header: true, widthPct: 28 }),
           ],
         }),
         ...[
           [
-            'Расчетная температура внутреннего воздуха, °C',
-            't_в',
-            fmtNum(internalConditions.t_v, 1),
-            'ГОСТ 30494-2011 / СН 2.04.02-2020, табл. 7.1',
+            'Расчетная температура внутреннего воздуха, t_в',
+            `${fmtNum(internalConditions.t_v, 1)} °C`,
+            'табл. 5.1',
           ],
           [
-            'Расчетная относительная влажность внутреннего воздуха, %',
-            'φ_в',
-            fmtNum(internalConditions.phi_v, 0),
-            'ГОСТ 30494-2011 / СН 2.04.02-2020, табл. 7.1',
+            'Расчетная относительная влажность внутреннего воздуха, φ_в',
+            `${fmtNum(internalConditions.phi_v, 0)} %`,
+            'табл. 5.1',
           ],
           [
-            'Минимально допустимая температура воздуха в техподполье, °C',
-            't_п.мин',
-            `+${fmtNum(basement.t_p_min, 1)}`,
-            'СП 2.04.01-2020, п. К.3',
+            'Минимально допустимая температура воздуха в техподполье, t_п',
+            `+${fmtNum(basement.t_p_min, 1)} °C`,
+            'п. К.3',
           ],
           [
-            'Нормативное сопротивление теплопередаче наружной стены, м²·°C/Вт',
-            'R_т.норм.ст',
-            fmtNum(rNormWall, 2),
-            'СН 2.04.02-2020, табл. 5.1',
+            'Нормируемый температурный перепад для наружных стен, Δt_в^нс',
+            `${fmtNum(wall.delta_t_norm, 1)} °C`,
+            'табл. 6.5',
           ],
           [
-            'Нормативное сопротивление теплопередаче покрытия, м²·°C/Вт',
-            'R_т.норм.пк',
-            fmtNum(rNormRoof, 2),
-            'СН 2.04.02-2020, табл. 5.1',
+            'Нормируемый температурный перепад для покрытий (чердачных перекрытий), Δt_в^чп',
+            `${fmtNum(roof.delta_t_norm, 1)} °C`,
+            'табл. 6.5',
           ],
           [
-            'Нормативное сопротивление теплопередаче перекрытия ПТП, м²·°C/Вт',
-            'R_т.норм.птп',
-            fmtNum(rNormBasement, 2),
-            'СН 2.04.02-2020, табл. 5.1',
-          ],
-          [
-            'Нормируемый температурный перепад для наружных стен, °C',
-            'Δt_в.норм.ст',
-            fmtNum(wall.delta_t_norm, 1),
-            'СП 2.04.01-2020, табл. 6.5',
-          ],
-          [
-            'Нормируемый температурный перепад для покрытия, °C',
-            'Δt_в.норм.пк',
-            fmtNum(roof.delta_t_norm, 1),
-            'СП 2.04.01-2020, табл. 6.5',
-          ],
-          [
-            'Нормируемый температурный перепад для перекрытия ПТП, °C',
-            'Δt_в.норм.птп',
-            fmtNum(basement.delta_t_floor_norm, 1),
-            'СП 2.04.01-2020, табл. 6.5',
+            'Нормируемый температурный перепад для перекрытий над техподпольем, Δt_в^п',
+            `${fmtNum(basement.delta_t_floor_norm, 1)} °C`,
+            'табл. 6.5',
           ],
         ].map(
-          ([label, sym, val, src]) =>
+          ([label, val, src]) =>
             new TableRow({
+              cantSplit: true,
               children: [
-                makeCell(label, { align: AlignmentType.LEFT }),
-                makeCell(sym),
-                makeCell(val, { bold: true }),
-                makeCell(src, { align: AlignmentType.LEFT }),
+                makeCell(label, { align: AlignmentType.LEFT, sizePt: 10.5 }),
+                makeCell(val, { sizePt: 10.5 }),
+                makeCell(src, { sizePt: 10.5 }),
               ],
             })
         ),
       ],
     }),
+    pText(
+      `Нормативные сопротивления теплопередаче по табл. 5.1 СН 2.04.02-2020: для наружных стен R_т.норм = ${fmtNum(rNormWall, 2)} м²·°C/Вт; для покрытий R_т.норм = ${fmtNum(rNormRoof, 2)} м²·°C/Вт; для перекрытий над техподпольем R_т.норм = ${fmtNum(rNormBasement, 2)} м²·°C/Вт. Влажностный режим помещений — ${internalConditions.humidityRegimeName.toLowerCase()}, зона влажности — ${internalConditions.zone}. По таблице 5.2 СП 2.04.01-2020 для наружных стен и покрытия приняты условия эксплуатации «${internalConditions.exploitationConditions}», а для перекрытия над техническим подпольем (ПТП) согласно Примечанию к таблице 5.2 — условия эксплуатации «${internalConditions.basementExploitationConditions}» (λ_ут.ПТП = ${fmtTrim(basement.insulationLambda, 4)} Вт/(м·°C)).`
+    ),
     ...pFormula(
-      `E_в = 610,5 · exp((17,269 · t_в) / (237,3 + t_в)) = ${fmtNum(internalConditions.E_v, 2)} Па`,
+      `E_в = ${fmtNum(internalConditions.E_v, 2)} Па;   e_в = (E_в · φ_в) / 100 = (${fmtNum(internalConditions.E_v, 2)} · ${fmtNum(internalConditions.phi_v, 0)}) / 100 = ${fmtNum(internalConditions.e_v, 2)} Па;   t_р = ${fmtNum(internalConditions.dew_point, 2)} °C`,
       '(1.1)'
-    ),
-    ...pFormula(
-      `e_в = (φ_в / 100) · E_в = (${fmtNum(internalConditions.phi_v, 0)} / 100) · ${fmtNum(internalConditions.E_v, 2)} = ${fmtNum(internalConditions.e_v, 2)} Па;   t_р = ${fmtNum(internalConditions.dew_point, 2)} °C`,
-      '(1.2)',
-      `Влажностный режим помещений — ${internalConditions.humidityRegimeName.toLowerCase()}, зона влажности — ${internalConditions.zone}. По таблице 5.2 СП 2.04.01-2020 для наружных стен и покрытия приняты условия эксплуатации «${internalConditions.exploitationConditions}», а для перекрытия над техническим подпольем (ПТП) согласно Примечанию к таблице 5.2 (для помещений с сухим и нормальным влажностным режимом) — условия эксплуатации «${internalConditions.basementExploitationConditions}» (λ_ут.ПТП = ${fmtTrim(basement.insulationLambda, 4)} Вт/(м·°C)).`
     )
   );
 
   // =========================================================================
-  // РАЗДЕЛ 2. НАРУЖНАЯ СТЕНА (ТАБЛ. 2.1 И 2.2)
+  // РАЗДЕЛ 2. НАРУЖНАЯ СТЕНА (PDF стр. 8–14)
   // =========================================================================
   children.push(
-    pHeading(`2. ТЕПЛОТЕХНИЧЕСКИЙ И ТЕПЛОВЛАЖНОСТНЫЙ РАСЧЕТ НАРУЖНОЙ СТЕНЫ (${wall.construction.id})`, 1),
+    pHeading(`2. ТЕПЛОТЕХНИЧЕСКИЙ РАСЧЕТ НАРУЖНОЙ СТЕНЫ (${wall.construction.id})`, 1),
+    pHeading('2.1. Подбор толщины утеплителя наружной стены', 2),
     pText(
-      `Конструкция наружной стены ${wall.construction.id} (${wall.construction.typeName}, тип «${wall.construction.type}», повышающий коэффициент n = ${fmtNum(wall.construction.increasingFactor_n, 2)}) включает теплоизоляционный слой из материала «${wall.insulation.name}» (${wall.insulation.id}).${
-        wall.vaporBarrier
-          ? ` В конструкции предусмотрена пароизоляция: ${wall.vaporBarrier.name} (δ = ${wall.vaporBarrier.thicknessMm} мм, R_п = ${fmtTrim(wall.vaporBarrier.R_p, 3)} м²·ч·Па/мг; расположение: ${wall.vaporBarrier.placementLabel}).`
-          : ''
-      }`
+      `Конструкция наружной стены ${wall.construction.id} (${wall.construction.typeName}, тип «${wall.construction.type}», повышающий коэффициент n = ${fmtNum(wall.construction.increasingFactor_n, 2)}) состоит из следующих слоев (от внутренней поверхности к наружной):`
     ),
+    ...makeLayerCompositionList(wall.layers),
     ...(await makeDrawingBlocks(
       generateWallDrawingSvg(calc),
-      `Рисунок 2.1 – Конструкция наружной стены ${wall.construction.id} (по рис. 1.1 А. С. Шибеко)`,
+      `Рисунок 2.1 – Конструкция наружной стены ${wall.construction.id}`,
       680,
       290
     )),
-    pTableCaption('Таблица 2.1 – Теплотехнические характеристики материалов слоев наружной стены'),
-    new Table({
-      width: { size: 100, type: WidthType.PERCENTAGE },
-      layout: TableLayoutType.FIXED,
-      borders: TABLE_BORDERS,
-      rows: [
-        new TableRow({
-          tableHeader: true,
-          children: [
-            makeCell('№ слоя', { header: true }),
-            makeCell('Наименование материала слоев конструкции (изнутри наружу)', { header: true }),
-            makeCell('Толщина слоя δ_i, м', { header: true }),
-            makeCell('Плотность ρ_0, кг/м³', { header: true }),
-            makeCell('λ, Вт/(м·°C)', { header: true }),
-            makeCell('s, Вт/(м²·°C)', { header: true }),
-            makeCell('μ, мг/(м·ч·Па)', { header: true }),
-          ],
-        }),
-        ...wall.layers.map(
-          (l, idx) =>
-            new TableRow({
-              children: [
-                makeCell(l.isVaporBarrier ? `ПИ (${idx + 1})` : `${idx + 1}`),
-                makeCell(l.materialName, { align: AlignmentType.LEFT }),
-                makeCell(fmtNum(l.thickness, 3), { bold: true }),
-                makeCell(l.density !== undefined ? `${l.density}` : '—'),
-                makeCell(fmtTrim(l.lambda, 4)),
-                makeCell(fmtTrim(l.s, 2)),
-                makeCell(fmtTrim(l.mu, 5)),
-              ],
-            })
-        ),
-        new TableRow({
-          children: [
-            makeCell('Итого по наружной стене (R_0, R_п, D):', {
-              result: true,
-              colSpan: 2,
-              align: AlignmentType.RIGHT,
-            }),
-            makeCell(
-              fmtNum(
-                wall.layers.reduce((a, l) => a + l.thickness, 0),
-                3
-              ),
-              { result: true }
-            ),
-            makeCell(`R₀ = ${fmtNum(wall.R_total, 3)}`, { result: true }),
-            makeCell(`Rт.тр = ${fmtNum(wall.R_required, 2)}`, { result: true }),
-            makeCell(`D = ${fmtNum(wall.thermalInertia_D, 2)}`, { result: true }),
-            makeCell(`Rп = ${fmtNum(wall.total_R_p, 3)}`, { result: true }),
-          ],
-        }),
-      ],
-    }),
+    ...makeMaterialsWordTable(
+      `Таблица 2.1 – Теплотехнические характеристики материалов наружной стены`,
+      wall.layers,
+      internalConditions.exploitationConditions
+    ),
+    pText('Требуемое приведенное сопротивление теплопередаче наружной стены:'),
     ...pFormula(
-      `R_т.пр = R_т.норм · n = ${fmtNum(rNormWall, 2)} · ${fmtNum(wall.construction.increasingFactor_n, 2)} = ${fmtNum(wall.R_required, 2)} м²·°C/Вт`,
+      `R_пр = R_т.норм · n = ${fmtNum(rNormWall, 2)} · ${fmtNum(wall.construction.increasingFactor_n, 2)} = ${fmtNum(wall.R_required, 2)} м²·°C/Вт`,
       '(2.1)'
     ),
+    pText('Общее термическое сопротивление многослойного ограждения определяется по формуле:'),
     ...pFormula(
-      `R_без.ут = 1/α_в + Σ R_i(без утепл.) + 1/α_н = 1/${fmtTrim(wallAlphaV, 1)} + ${fmtNum(wall.R_without_insulation - 1 / wallAlphaV - 1 / wallAlphaN, 3)} + 1/${fmtTrim(wallAlphaN, 1)} = ${fmtNum(wall.R_without_insulation, 3)} м²·°C/Вт`,
-      '(2.2)'
+      `R_т = 1/α_в + Σ_{i=1}^m (δ_i / λ_i) + 1/α_н`,
+      '(2.2)',
+      `Сопротивление теплопередаче без утеплителя: R_без.ут = 1/${fmtTrim(wallAlphaV, 1)} + ${wallRNonInsExpr} + 1/${fmtTrim(wallAlphaN, 1)} = ${fmtNum(wall.R_without_insulation, 3)} м²·°C/Вт.`
+    ),
+    pText('Необходимая расчетная толщина слоя утеплителя:'),
+    ...pFormula(
+      `δ_ут = λ_ут · (R_пр − 1/α_в − Σ(δ_i / λ_i) − 1/α_н) = ${fmtTrim(activeWallLambda, 4)} · (${fmtNum(wall.R_required, 2)} − ${fmtNum(wall.R_without_insulation, 3)}) = ${fmtNum(wall.delta_insulation_calc, 3)} м`,
+      '(2.3)',
+      `Принимаем конструктивно толщину утеплителя «${wall.insulation.name}» δ_ут = ${fmtNum(wall.delta_insulation_adopted, 3)} м (${Math.round(wall.delta_insulation_adopted * 1000)} мм).`
     ),
     ...pFormula(
-      `δ_ут.расч = (R_т.пр − R_без.ут) · λ_ут = (${fmtNum(wall.R_required, 2)} − ${fmtNum(wall.R_without_insulation, 3)}) · ${fmtTrim(activeWallLambda, 4)} = ${fmtNum(wall.delta_insulation_calc, 3)} м → принято δ_ут = ${fmtNum(wall.delta_insulation_adopted, 3)} м (${Math.round(wall.delta_insulation_adopted * 1000)} мм)`,
-      '(2.3)'
+      `R_0 = 1/${fmtTrim(wallAlphaV, 1)} + ${wall.layers.map((l) => `${fmtTrim(l.thickness, 4)}/${fmtTrim(l.lambda, 4)}`).join(' + ')} + 1/${fmtTrim(wallAlphaN, 1)} = ${fmtNum(wall.R_total, 2)} м²·°C/Вт ≥ R_пр = ${fmtNum(wall.R_required, 2)} м²·°C/Вт`,
+      '(2.3а)'
+    ),
+    pHeading('2.2. Проверка температуры внутренней поверхности наружной стены', 2),
+    ...pFormula(
+      `D = Σ_{i=1}^n R_i · s_i = ${wallDExpr} = ${fmtNum(wall.thermalInertia_D, 2)}`,
+      '(2.4)',
+      `Показатель тепловой инерции D = ${fmtNum(wall.thermalInertia_D, 2)} (${wall.designTempRule} → расчетная температура наружного воздуха t_н = ${fmtNum(wall.design_t_out, 1)} °C).`
     ),
     ...pFormula(
-      `R_0 = 1/${fmtTrim(wallAlphaV, 1)} + ${wall.layers.map((l) => `${fmtTrim(l.thickness, 4)}/${fmtTrim(l.lambda, 4)}`).join(' + ')} + 1/${fmtTrim(wallAlphaN, 1)} = ${fmtNum(wall.R_total, 2)} м²·°C/Вт ≥ R_т.пр = ${fmtNum(wall.R_required, 2)} м²·°C/Вт`,
-      '(2.4)'
+      `τ_в = t_в − ((t_в − t_н) / R_0) · (1 / α_в) = ${fmtTrim(internalConditions.t_v, 1)} − ((${fmtTrim(internalConditions.t_v, 1)} − (${fmtTrim(wall.design_t_out, 1)})) / ${fmtNum(wall.R_total, 2)}) · (1 / ${fmtTrim(wallAlphaV, 1)}) = ${fmtNum(wall.tau_v_min, 2)} °C`,
+      '(2.5)',
+      `Температурный перепад Δt_в = t_в − τ_в = ${fmtTrim(internalConditions.t_v, 1)} − ${fmtNum(wall.tau_v_min, 2)} = ${fmtNum(wall.delta_t_actual, 2)} °C ≤ Δt_в^нс = ${fmtNum(wall.delta_t_norm, 1)} °C; τ_в = ${fmtNum(wall.tau_v_min, 2)} °C ${wall.tau_v_min > wall.dew_point ? '>' : '≤'} t_р = ${fmtNum(wall.dew_point, 2)} °C.`
     ),
+    pHeading('2.3. Проверка влажностного режима наружной стены (метод К. Ф. Фокина)', 2),
     ...pFormula(
-      `D = Σ(R_i · s_i) = ${fmtNum(wall.thermalInertia_D, 2)} (${wall.designTempRule} → t_н = ${fmtNum(wall.design_t_out, 1)} °C)`,
-      '(2.5)'
-    ),
-    ...pFormula(
-      `Δt_в = (t_в − t_н) / (R_0 · α_в) = (${fmtNum(internalConditions.t_v, 1)} − (${fmtNum(wall.design_t_out, 1)})) / (${fmtNum(wall.R_total, 2)} · ${fmtTrim(wallAlphaV, 1)}) = ${fmtNum(wall.delta_t_actual, 2)} °C ≤ ${fmtNum(wall.delta_t_norm, 1)} °C;   τ_в = t_в − Δt_в = ${fmtNum(internalConditions.t_v, 1)} − ${fmtNum(wall.delta_t_actual, 2)} = ${fmtNum(wall.tau_v_min, 2)} °C > t_р = ${fmtNum(wall.dew_point, 2)} °C`,
+      `t_x = t_в − ((t_в − t_н^ср.от) / R_0) · (1/α_в + Σ_{i=1}^x R_i)`,
       '(2.6)'
     ),
-    pHeading('2.2. Проверка влажностного режима наружной стены методом К.Ф. Фокина', 2),
     ...pFormula(
-      `t_x = t_в − ((t_в − t_н.от) / R_0) · (1/α_в + Σ_{i=1}^x R_i)`,
+      `e_в = (E_в · φ_в) / 100 = (${fmtNum(internalConditions.E_v, 2)} · ${fmtNum(internalConditions.phi_v, 0)}) / 100 = ${fmtNum(internalConditions.e_v, 2)} Па`,
       '(2.7)'
     ),
     ...pFormula(
-      `e_x = e_в − ((e_в − e_н.от) / R_п) · (1/37 + Σ_{i=1}^x R_пi),   где E_н.от = ${fmtNum(E_n_ot, 1)} Па, e_н.от = ${fmtNum(e_n_ot, 2)} Па, R_п = ${fmtNum(wall.total_R_p, 2)} м²·ч·Па/мг`,
+      `e_н^ср.от = (E_н^ср.от · φ_н.от) / 100 = (${fmtNum(E_n_ot, 1)} · ${fmtNum(climate.rh_heating_period, 0)}) / 100 = ${fmtNum(e_n_ot, 2)} Па`,
       '(2.8)'
+    ),
+    ...pFormula(
+      `R_п = 1/β_в + Σ_{i=1}^n (δ_i / μ_i) + 1/β_н = 1/37 + ${buildRpSumExpr(wall.layers)} + 1/77 = ${fmtNum(wall.total_R_p, 2)} м²·ч·Па/мг`,
+      '(2.9)'
+    ),
+    ...pFormula(
+      `e_x = e_в − ((e_в − e_н^ср.от) / R_п) · (1/β_в + Σ_{i=1}^x (δ_i / μ_i))`,
+      '(2.10)'
     ),
     ...(showWallDual
       ? (() => {
@@ -835,14 +1020,12 @@ export async function buildCourseworkWordDocument(
           const wallWithVbRp = wallWithVb.total_R_p;
           const vbDesc = wall.vaporBarrier
             ? `${wall.vaporBarrier.name} (δ = ${fmtTrim(wall.vaporBarrier.thicknessMm, 2)} мм, R_п = ${fmtTrim(wall.vaporBarrier.R_p, 3)} м²·ч·Па/мг; ${wall.vaporBarrier.placementLabel})`
-            : wall.protectedVariant?.vaporBarrier
-            ? `${wall.protectedVariant.vaporBarrier.name} (δ = ${fmtTrim(wall.protectedVariant.vaporBarrier.thicknessMm, 2)} мм, R_п = ${fmtTrim(wall.protectedVariant.vaporBarrier.R_p, 3)} м²·ч·Па/мг)`
             : 'расчётный слой пароизоляции';
           return [
-            pHeading('2.2.1. Вариант 1 — Расчет влажностного режима наружной стены БЕЗ пароизоляции', 3),
+            pHeading('2.3.1. Вариант 1 — Расчет влажностного режима наружной стены БЕЗ пароизоляции', 3),
             ...pFormula(
-              `R_0^(без ПИ) = ${fmtNum(wallNoVbR, 2)} м²·°C/Вт;   R_п^(без ПИ) = 1/37 + ΣR_пi + 1/77 = ${fmtNum(wallNoVbRp, 2)} м²·ч·Па/мг`,
-              '(2.8а)'
+              `R_п^(без ПИ) = 1/37 + ${buildRpSumExpr(wallNoVb.layers)} + 1/77 = ${fmtNum(wallNoVbRp, 2)} м²·ч·Па/мг`,
+              '(2.9а)'
             ),
             ...makeStepByStepMoistureEquations(
               wallNoVb.crossSectionProfile,
@@ -855,17 +1038,17 @@ export async function buildCourseworkWordDocument(
               '2а'
             ),
             ...makeProfileWordTable(
-              'Таблица 2.2а – Распределение температуры и парциального давления водяного пара в наружной стене БЕЗ ПАРОИЗОЛЯЦИИ (Вариант 1)',
+              'Таблица 2.2а – Расчетные значения температур и парциальных давлений по сечениям наружной стены БЕЗ пароизоляции (Вариант 1)',
               wallNoVb.crossSectionProfile,
               false,
               'наружной стены',
               'without_vb'
             ),
-            pHeading('2.2.2. Вариант 2 — Повторный расчет влажностного режима наружной стены С пароизоляцией', 3),
+            pHeading('2.3.2. Вариант 2 — Повторный расчет влажностного режима наружной стены С пароизоляцией', 3),
             pText(`Принятая пароизоляция: ${vbDesc}.`),
             ...pFormula(
-              `R_0^(с ПИ) = ${fmtNum(wallWithVbR, 2)} м²·°C/Вт;   R_п^(с ПИ) = 1/37 + ΣR_пi + 1/77 = ${fmtNum(wallWithVbRp, 2)} м²·ч·Па/мг`,
-              '(2.8б)'
+              `R_п^(с ПИ) = 1/37 + ${buildRpSumExpr(wallWithVb.layers)} + 1/77 = ${fmtNum(wallWithVbRp, 2)} м²·ч·Па/мг`,
+              '(2.9б)'
             ),
             ...makeStepByStepMoistureEquations(
               wallWithVb.crossSectionProfile,
@@ -878,7 +1061,7 @@ export async function buildCourseworkWordDocument(
               '2'
             ),
             ...makeProfileWordTable(
-              'Таблица 2.2б – Распределение температуры и парциального давления водяного пара в наружной стене С ПАРОИЗОЛЯЦИЕЙ (Вариант 2)',
+              'Таблица 2.2б – Расчетные значения температур и парциальных давлений по сечениям наружной стены С пароизоляцией (Вариант 2)',
               wallWithVb.crossSectionProfile,
               true,
               'наружной стены',
@@ -898,7 +1081,7 @@ export async function buildCourseworkWordDocument(
             '2'
           ),
           ...makeProfileWordTable(
-            'Таблица 2.2 – Распределение температуры и парциального давления водяного пара в наружной стене',
+            'Таблица 2.2 – Расчетные значения температур и парциальных давлений по сечениям наружной стены',
             wall.crossSectionProfile,
             !wall.condensationRisk,
             'наружной стены',
@@ -909,13 +1092,13 @@ export async function buildCourseworkWordDocument(
       ? [
           ...(await makeDrawingBlocks(
             generateMoistureRegimeGraphSvg(noVbCalc, 'wall', 'БЕЗ пароизоляции'),
-            `Рисунок 2.2а – График распределения температур t, давлений насыщенного E и водяного пара e по сечению наружной стены ${wall.construction.id} БЕЗ пароизоляции (Вариант 1${noVbCalc.wall.condensationRisk ? ', с зоной конденсации' : ''})`,
+            `Рисунок 2.2а – График распределения температур t, давлений насыщенного E и водяного пара e по сечению наружной стены ${wall.construction.id} БЕЗ пароизоляции${noVbCalc.wall.condensationRisk ? ' (с зоной конденсации)' : ''}`,
             760,
             430
           )),
           ...(await makeDrawingBlocks(
             generateMoistureRegimeGraphSvg(calc, 'wall', 'С пароизоляцией'),
-            `Рисунок 2.2б – График распределения температур t, давлений насыщенного E и водяного пара e по сечению наружной стены ${wall.construction.id} С пароизоляцией (Вариант 2${!wall.condensationRisk ? ', без конденсации' : ''})`,
+            `Рисунок 2.2б – График распределения температур t, давлений насыщенного E и водяного пара e по сечению наружной стены ${wall.construction.id} С пароизоляцией${!wall.condensationRisk ? ' (без конденсации)' : ''}`,
             760,
             430
           )),
@@ -929,107 +1112,109 @@ export async function buildCourseworkWordDocument(
   );
 
   // =========================================================================
-  // РАЗДЕЛ 3. ПОКРЫТИЕ / ЧЕРДАЧНОЕ ПЕРЕКРЫТИЕ (СЕЧЕНИЕ ПО ПУСТОТЕ — ТАБЛ. 3.1 И 3.2)
+  // РАЗДЕЛ 3. ПОКРЫТИЕ / ЧЕРДАЧНОЕ ПЕРЕКРЫТИЕ (PDF стр. 16–22)
   // =========================================================================
+  const roofTitleLower =
+    roof.construction.kind === 'чердачное'
+      ? 'чердачного перекрытия'
+      : roof.construction.kind === 'над_проездом'
+      ? 'перекрытия над проездом'
+      : 'покрытия';
+
   children.push(
-    pHeading(`3. ТЕПЛОТЕХНИЧЕСКИЙ И ТЕПЛОВЛАЖНОСТНЫЙ РАСЧЕТ ПОКРЫТИЯ (${roof.construction.id})`, 1),
+    pHeading(`3. ТЕПЛОТЕХНИЧЕСКИЙ РАСЧЕТ ПОКРЫТИЯ (${roof.construction.id})`, 1),
+    pHeading('3.1. Приведение сечения многопустотной плиты и подбор толщины утеплителя', 2),
     pText(
-      `Конструкция покрытия ${roof.construction.id} (${roof.construction.name}) содержит многопустотную железобетонную плиту высотой h = ${roof.hollowCore.height} мм с круглыми пустотами диаметром d = ${roof.hollowCore.voidDiameter} мм и шагом b = ${roof.hollowCore.spacing} мм. Расчет тепловлажностного режима выполняется по сечению через воздушную пустоту (R_пуст = ${fmtNum(roof.hollowCore.R_void_section, 3)} м²·°C/Вт, μ_возд = ${roof.hollowCore.airGapMuMode === 'mu_1' ? '1 мг/(м·ч·Па)' : '∞, R_п.возд = 0'}).${
-        roof.vaporBarrier
-          ? ` Пароизоляция: ${roof.vaporBarrier.name} (δ = ${roof.vaporBarrier.thicknessMm} мм, R_п = ${fmtTrim(roof.vaporBarrier.R_p, 3)} м²·ч·Па/мг; расположение: ${roof.vaporBarrier.placementLabel}).`
-          : ''
-      }`
+      `Конструкция ${roofTitleLower} ${roof.construction.id} (${roof.construction.name}, повышающий коэффициент n = ${fmtNum(roof.construction.increasingFactor_n, 2)}) включает многопустотную железобетонную плиту высотой h = ${roof.hollowCore.height} мм с круглыми пустотами диаметром d = ${roof.hollowCore.voidDiameter} мм и шагом b = ${roof.hollowCore.spacing} мм. Состав слоев (снизу вверх):`
     ),
+    ...makeLayerCompositionList(roof.layers),
     ...(await makeDrawingBlocks(
       generateRoofDrawingSvg(calc),
-      `Рисунок 3.1 – Конструкция покрытия ${roof.construction.id} с многопустотной ж/б плитой (по рис. 1.2 А. С. Шибеко)`,
+      `Рисунок 3.1 – Конструкция ${roofTitleLower} ${roof.construction.id} с многопустотной железобетонной плитой`,
       680,
       310
     )),
-    pTableCaption('Таблица 3.1 – Теплотехнические характеристики материалов слоев покрытия'),
-    new Table({
-      width: { size: 100, type: WidthType.PERCENTAGE },
-      layout: TableLayoutType.FIXED,
-      borders: TABLE_BORDERS,
-      rows: [
-        new TableRow({
-          tableHeader: true,
-          children: [
-            makeCell('№ слоя', { header: true }),
-            makeCell('Наименование материала слоев конструкции', { header: true }),
-            makeCell('Толщина δ_i, м', { header: true }),
-            makeCell('Плотность ρ_0, кг/м³', { header: true }),
-            makeCell('λ, Вт/(м·°C)', { header: true }),
-            makeCell('s, Вт/(м²·°C)', { header: true }),
-            makeCell('μ, мг/(м·ч·Па)', { header: true }),
-          ],
-        }),
-        ...roof.layers.map(
-          (l, idx) =>
-            new TableRow({
-              children: [
-                makeCell(l.isVaporBarrier ? `ПИ (${idx + 1})` : `${idx + 1}`),
-                makeCell(l.materialName, { align: AlignmentType.LEFT }),
-                makeCell(fmtNum(l.thickness, 3), { bold: true }),
-                makeCell(l.density !== undefined ? `${l.density}` : '—'),
-                makeCell(fmtTrim(l.lambda, 4)),
-                makeCell(fmtTrim(l.s, 2)),
-                makeCell(fmtTrim(l.mu, 5)),
-              ],
-            })
-        ),
-        new TableRow({
-          children: [
-            makeCell('Итого по покрытию (сечение по пустоте: R_0^ф, D_пуст, R_п):', {
-              result: true,
-              colSpan: 2,
-              align: AlignmentType.RIGHT,
-            }),
-            makeCell(
-              fmtNum(
-                roof.layers.reduce((a, l) => a + l.thickness, 0),
-                3
-              ),
-              { result: true }
-            ),
-            makeCell(`Rпл = ${fmtNum(roof.hollowCore.R_slab, 3)}`, { result: true }),
-            makeCell(`R₀^ф = ${fmtNum(roofVoidR, 2)}`, {
-              result: true,
-            }),
-            makeCell(`Dпуст = ${fmtNum(roof.thermalInertia_D_void, 2)}`, { result: true }),
-            makeCell(`Rп = ${fmtNum(roof.total_R_p, 2)}`, { result: true }),
-          ],
-        }),
-      ],
-    }),
+    ...makeMaterialsWordTable(
+      `Таблица 3.1 – Теплотехнические характеристики материалов ${roofTitleLower}`,
+      roof.layers,
+      internalConditions.exploitationConditions
+    ),
+    pText(
+      'Для определения приведенного термического сопротивления многопустотной железобетонной плиты круглые пустоты диаметром d приводятся к равновеликому по площади квадратному сечению со стороной a (рисунок 3.2).'
+    ),
+    ...(await makeDrawingBlocks(
+      generateHollowCoreConversionDrawingSvg(calc),
+      'Рисунок 3.2 – Характерное (а) и расчетное (б) сечение многопустотной плиты',
+      680,
+      262
+    )),
     ...pFormula(
-      `R_т.пр = R_т.норм.пк · n = ${fmtNum(rNormRoof, 2)} · ${fmtNum(roof.construction.increasingFactor_n, 2)} = ${fmtNum(roof.R_required, 2)} м²·°C/Вт;   R_без.ут = 1/${fmtTrim(roofAlphaV, 1)} + ΣR_слоев(без ут.) + 1/${fmtTrim(roofAlphaN, 1)} = ${fmtNum(roof.R_without_insulation, 3)} м²·°C/Вт;   δ_ут.расч = (R_т.пр − R_без.ут) · λ_ут = (${fmtNum(roof.R_required, 2)} − ${fmtNum(roof.R_without_insulation, 3)}) · ${fmtTrim(activeRoofLambda, 4)} = ${fmtNum(roof.delta_insulation_calc, 3)} м → принято δ_ут = ${fmtNum(roof.delta_insulation_adopted, 3)} м (${Math.round(roof.delta_insulation_adopted * 1000)} мм)`,
-      '(3.1)'
+      `a = √((π · d²) / 4) = √((3,1416 · ${fmtTrim(roof.hollowCore.voidDiameter / 1000, 3)}²) / 4) = ${fmtNum(roof.hollowCore.a_eq, 4)} м`,
+      '(3.1)',
+      `Тогда ширина сплошного участка b_1 = b − a = ${fmtTrim(roof.hollowCore.spacing / 1000, 3)} − ${fmtNum(roof.hollowCore.a_eq, 4)} = ${fmtNum(roof.hollowCore.b_rib, 4)} м (${Math.round(roof.hollowCore.b_rib * 1000)} мм), а приведенная толщина верхней и нижней полок δ_п = (h − a) / 2 = (${fmtTrim(roof.hollowCore.height / 1000, 3)} − ${fmtNum(roof.hollowCore.a_eq, 4)}) / 2 = ${fmtNum(roof.hollowCore.delta_flange_eq, 4)} м (${fmtNum(roof.hollowCore.delta_flange_eq * 1000, 1)} мм).`
     ),
     ...pFormula(
-      `R_0^ф (по пустоте) = 1/${fmtTrim(roofAlphaV, 1)} + ${roof.layers
+      `R_1 = δ_1 / λ_1 = ${fmtTrim(roof.hollowCore.height / 1000, 3)} / ${fmtNum(concreteLambda, 2)} = ${fmtNum(roof.hollowCore.R_1_rib, 4)} м²·°C/Вт`,
+      '(3.2)'
+    ),
+    ...pFormula(
+      `R_2 = (2 · δ_п) / λ_1 + R_звп = (2 · ${fmtNum(roof.hollowCore.delta_flange_eq, 4)}) / ${fmtNum(concreteLambda, 2)} + ${fmtNum(rZvpW, 2)} = ${fmtNum(roof.hollowCore.R_2_void, 4)} м²·°C/Вт`,
+      '(3.3)',
+      `где R_звп = ${fmtNum(rZvpW, 2)} м²·°C/Вт — термическое сопротивление замкнутой воздушной прослойки по табл. Д.1 СП 2.04.01-2020.`
+    ),
+    ...pFormula(
+      `R_пл = (F_1 + F_2) / (F_1 / R_1 + F_2 / R_2) = (${fmtNum(roof.hollowCore.b_rib, 4)} + ${fmtNum(roof.hollowCore.a_eq, 4)}) / (${fmtNum(roof.hollowCore.b_rib, 4)} / ${fmtNum(roof.hollowCore.R_1_rib, 4)} + ${fmtNum(roof.hollowCore.a_eq, 4)} / ${fmtNum(roof.hollowCore.R_2_void, 4)}) = ${fmtNum(roof.hollowCore.R_slab, 3)} м²·°C/Вт`,
+      '(3.4)'
+    ),
+    ...pFormula(
+      `R_пр = R_т.норм · n = ${fmtNum(rNormRoof, 2)} · ${fmtNum(roof.construction.increasingFactor_n, 2)} = ${fmtNum(roof.R_required, 2)} м²·°C/Вт`,
+      '(3.5)'
+    ),
+    ...pFormula(
+      `δ_ут = λ_ут · (R_пр − 1/α_в − R_пл${roofNonInsNonSlab.length > 0 ? ' − ' + roofNonInsNonSlab.map((l) => `${fmtTrim(l.thickness, 4)}/${fmtTrim(l.lambda, 4)}`).join(' − ') : ''} − 1/α_н) = ${fmtTrim(activeRoofLambda, 4)} · (${fmtNum(roof.R_required, 2)} − ${fmtNum(roof.R_without_insulation, 3)}) = ${fmtNum(roof.delta_insulation_calc, 3)} м`,
+      '(3.6)',
+      `Сопротивление без утеплителя R_без.ут = ${fmtNum(roof.R_without_insulation, 3)} м²·°C/Вт. Принимаем толщину утеплителя δ_ут = ${fmtNum(roof.delta_insulation_adopted, 3)} м (${Math.round(roof.delta_insulation_adopted * 1000)} мм).`
+    ),
+    ...pFormula(
+      `R_0^ф = 1/${fmtTrim(roofAlphaV, 1)} + ${roof.layers
         .flatMap((l) => {
           if (l.isHollowSlab || l.name.toLowerCase().includes('плита')) {
             const flExpr = `${fmtNum(roof.hollowCore.delta_flange_actual, 3)}/${fmtTrim(roof.hollowCore.concreteLambda, 2)}`;
-            const rZvpW = calc.cipher.overrides?.hollowCoreSlab?.R_zvp ?? 0.15;
-            return [flExpr, `${fmtNum(rZvpW, 2)} (R_в.п по табл. Д.1)`, flExpr];
+            return [flExpr, `${fmtNum(rZvpW, 2)}`, flExpr];
           }
           if (l.isAirGap || l.materialName.toLowerCase().includes('воздушная прослойка')) {
-            return [`${fmtNum(l.R, 2)} (R_в.п по табл. Д.1)`];
+            return [`${fmtNum(l.R, 2)}`];
           }
           return [`${fmtNum(l.thickness, 3)}/${fmtTrim(l.lambda, 4)}`];
         })
-        .join(' + ')} + 1/${fmtTrim(roofAlphaN, 1)} = ${fmtNum(roofVoidR, 2)} м²·°C/Вт ≥ R_т.пр = ${fmtNum(roof.R_required, 2)} м²·°C/Вт`,
-      '(3.2)',
-      `Где R_в.п = ${fmtNum(calc.cipher.overrides?.hollowCoreSlab?.R_zvp ?? 0.15, 2)} м²·°C/Вт — термическое сопротивление замкнутой воздушной прослойки по табл. Д.1 СП 2.04.01-2020.`
+        .join(' + ')} + 1/${fmtTrim(roofAlphaN, 1)} = ${fmtNum(roofVoidR, 2)} м²·°C/Вт ≥ R_пр = ${fmtNum(roof.R_required, 2)} м²·°C/Вт`,
+      '(3.6а)',
+      `Приведенное сопротивление через пустоту R_0^ф определено с учетом R_в.п = ${fmtNum(rZvpW, 2)} м²·°C/Вт по табл. Д.1 СП 2.04.01-2020 (с приведенным R_пл: R_0 = ${fmtNum(roof.R_total, 2)} м²·°C/Вт).`
+    ),
+    pHeading('3.2. Проверка температуры внутренней поверхности покрытия (сечение по пустоте)', 2),
+    ...pFormula(
+      `D = Σ_{i=1}^n R_i · s_i = ${roofDExpr} = ${fmtNum(roof.thermalInertia_D_void, 2)}`,
+      '(3.7)',
+      `Показатель тепловой инерции (без учета воздушной прослойки) D = ${fmtNum(roof.thermalInertia_D_void, 2)} (${roof.designTempRule} → t_н = ${fmtNum(roof.design_t_out, 1)} °C).`
     ),
     ...pFormula(
-      `Δt_в = (t_в − t_н) / (R_0^ф · α_в) = (${fmtNum(internalConditions.t_v, 1)} − (${fmtNum(roof.design_t_out, 1)})) / (${fmtNum(roofVoidR, 2)} · ${fmtTrim(roofAlphaV, 1)}) = ${fmtNum(roof.delta_t_actual, 2)} °C ≤ ${fmtNum(roof.delta_t_norm, 1)} °C;   τ_в = t_в − Δt_в = ${fmtNum(internalConditions.t_v, 1)} − ${fmtNum(roof.delta_t_actual, 2)} = ${fmtNum(roof.voidSection.tau_v_steady, 2)} °C > t_р = ${fmtNum(roof.dew_point, 2)} °C`,
-      '(3.3)'
+      `τ_в = t_в − ((t_в − t_н) / R_0^ф) · (1 / α_в) = ${fmtTrim(internalConditions.t_v, 1)} − ((${fmtTrim(internalConditions.t_v, 1)} − (${fmtTrim(roof.design_t_out, 1)})) / ${fmtNum(roofVoidR, 2)}) · (1 / ${fmtTrim(roofAlphaV, 1)}) = ${fmtNum(roof.voidSection.tau_v_steady, 2)} °C`,
+      '(3.8)',
+      `Температурный перепад Δt_в = ${fmtNum(roof.delta_t_actual, 2)} °C ≤ Δt_в^чп = ${fmtNum(roof.delta_t_norm, 1)} °C; τ_в = ${fmtNum(roof.voidSection.tau_v_steady, 2)} °C > t_р = ${fmtNum(roof.dew_point, 2)} °C.`
+    ),
+    pHeading('3.3. Проверка влажностного режима покрытия (сечение по пустоте)', 2),
+    ...pFormula(
+      `t_x = t_в − ((t_в − t_н^ср.от) / R_0^ф) · (1/α_в + Σ_{i=1}^x R_i)`,
+      '(3.9)'
     ),
     ...pFormula(
-      `R_п = ${fmtNum(roof.total_R_p, 2)} м²·ч·Па/мг (${roof.hollowCore.airGapMuMode === 'mu_1' ? 'μ_возд = 1 мг/(м·ч·Па)' : 'R_п.возд = 0 по СП 2.04.01-2020'})`,
-      '(3.4)'
+      `R_п = 1/β_в + Σ_{i=1}^n (δ_i / μ_i) + 1/β_н = 1/37 + ${buildRpSumExpr(roof.layers, roof.hollowCore)} + 1/77 = ${fmtNum(roof.total_R_p, 2)} м²·ч·Па/мг`,
+      '(3.10)',
+      `Принято для замкнутой воздушной прослойки: ${roof.hollowCore.airGapMuMode === 'mu_1' ? 'μ_возд = 1 мг/(м·ч·Па)' : 'R_п.возд = 0 по СП 2.04.01-2020'}.`
+    ),
+    ...pFormula(
+      `e_x = e_в − ((e_в − e_н^ср.от) / R_п) · (1/β_в + Σ_{i=1}^x (δ_i / μ_i))`,
+      '(3.11)'
     ),
     ...(showRoofDual
       ? (() => {
@@ -1040,6 +1225,10 @@ export async function buildCourseworkWordDocument(
             roof.vaporBarrier && noVbCalc
               ? noVbCalc.roof.total_R_p
               : roof.unprotectedVoidSection!.total_Rp ?? roof.total_R_p;
+          const roofNoVbLayers =
+            roof.vaporBarrier && noVbCalc
+              ? noVbCalc.roof.layers
+              : roof.layers.filter((l) => !l.isVaporBarrier);
           const roofWithVbSec = roof.vaporBarrier ? roof.voidSection : (roof.protectedVoidSection ?? roof.voidSection);
           const roofWithVbR = roofWithVbSec.R_total_section;
           const roofWithVbRp = roof.vaporBarrier
@@ -1049,10 +1238,10 @@ export async function buildCourseworkWordDocument(
             ? `${roof.vaporBarrier.name} (δ = ${fmtTrim(roof.vaporBarrier.thicknessMm, 2)} мм, R_п = ${fmtTrim(roof.vaporBarrier.R_p, 3)} м²·ч·Па/мг; ${roof.vaporBarrier.placementLabel})`
             : 'расчётный слой пароизоляции';
           return [
-            pHeading('3.2.1. Вариант 1 — Расчет влажностного режима покрытия БЕЗ пароизоляции (сечение по пустоте)', 3),
+            pHeading('3.3.1. Вариант 1 — Расчет влажностного режима покрытия БЕЗ пароизоляции', 3),
             ...pFormula(
-              `R_0^ф (без ПИ) = ${fmtNum(roofNoVbR, 2)} м²·°C/Вт;   R_п^(без ПИ) = ${fmtNum(roofNoVbRp, 2)} м²·ч·Па/мг`,
-              '(3.4а)'
+              `R_п^(без ПИ) = 1/37 + ${buildRpSumExpr(roofNoVbLayers, roof.hollowCore)} + 1/77 = ${fmtNum(roofNoVbRp, 2)} м²·ч·Па/мг`,
+              '(3.10а)'
             ),
             ...makeStepByStepMoistureEquations(
               roofNoVbSec.crossSectionProfile,
@@ -1065,17 +1254,17 @@ export async function buildCourseworkWordDocument(
               '3а'
             ),
             ...makeProfileWordTable(
-              'Таблица 3.2а – Распределение температуры и парциального давления водяного пара в покрытии БЕЗ ПАРОИЗОЛЯЦИИ (Вариант 1, сечение по пустоте)',
+              `Таблица 3.2а – Расчетные значения температур и парциальных давлений по сечениям ${roofTitleLower} БЕЗ пароизоляции (Вариант 1)`,
               roofNoVbSec.crossSectionProfile,
               false,
-              'покрытия',
+              roofTitleLower,
               'without_vb'
             ),
-            pHeading('3.2.2. Вариант 2 — Повторный расчет влажностного режима покрытия С пароизоляцией (сечение по пустоте)', 3),
+            pHeading('3.3.2. Вариант 2 — Повторный расчет влажностного режима покрытия С пароизоляцией', 3),
             pText(`Принятая пароизоляция: ${roofVbDesc}.`),
             ...pFormula(
-              `R_0^ф (с ПИ) = ${fmtNum(roofWithVbR, 2)} м²·°C/Вт;   R_п^(с ПИ) = ${fmtNum(roofWithVbRp, 2)} м²·ч·Па/мг`,
-              '(3.4б)'
+              `R_п^(с ПИ) = 1/37 + ${buildRpSumExpr(roof.layers, roof.hollowCore)} + 1/77 = ${fmtNum(roofWithVbRp, 2)} м²·ч·Па/мг`,
+              '(3.10б)'
             ),
             ...makeStepByStepMoistureEquations(
               roofWithVbSec.crossSectionProfile,
@@ -1088,10 +1277,10 @@ export async function buildCourseworkWordDocument(
               '3'
             ),
             ...makeProfileWordTable(
-              'Таблица 3.2б – Распределение температуры и парциального давления водяного пара в покрытии С ПАРОИЗОЛЯЦИЕЙ (Вариант 2, сечение по пустоте)',
+              `Таблица 3.2б – Расчетные значения температур и парциальных давлений по сечениям ${roofTitleLower} С пароизоляцией (Вариант 2)`,
               roofWithVbSec.crossSectionProfile,
               true,
-              'покрытия',
+              roofTitleLower,
               'with_vb'
             ),
           ];
@@ -1108,10 +1297,10 @@ export async function buildCourseworkWordDocument(
             '3'
           ),
           ...makeProfileWordTable(
-            'Таблица 3.2 – Распределение температуры и парциального давления водяного пара в покрытии (сечение по пустоте)',
+            `Таблица 3.2 – Расчетные значения температур и парциальных давлений по сечениям ${roofTitleLower} (сечение по пустоте)`,
             roofVoidProfile,
             !roof.voidSection.condensationRisk,
-            'покрытия',
+            roofTitleLower,
             'single'
           ),
         ]),
@@ -1119,20 +1308,20 @@ export async function buildCourseworkWordDocument(
       ? [
           ...(await makeDrawingBlocks(
             generateMoistureRegimeGraphSvg(noVbCalc, 'roof', 'БЕЗ пароизоляции'),
-            `Рисунок 3.2а – График распределения температур t, давлений насыщенного E и водяного пара e по сечению покрытия ${roof.construction.id} БЕЗ пароизоляции (Вариант 1${noVbCalc.roof.moistureCondensationRisk ? ', с зоной конденсации' : ''})`,
+            `Рисунок 3.3а – График распределения температур t, давлений насыщенного E и водяного пара e по сечению ${roofTitleLower} ${roof.construction.id} БЕЗ пароизоляции${noVbCalc.roof.moistureCondensationRisk ? ' (с зоной конденсации)' : ''}`,
             760,
             430
           )),
           ...(await makeDrawingBlocks(
             generateMoistureRegimeGraphSvg(calc, 'roof', 'С пароизоляцией'),
-            `Рисунок 3.2б – График распределения температур t, давлений насыщенного E и водяного пара e по сечению покрытия ${roof.construction.id} С пароизоляцией (Вариант 2${!roof.moistureCondensationRisk ? ', без конденсации' : ''})`,
+            `Рисунок 3.3б – График распределения температур t, давлений насыщенного E и водяного пара e по сечению ${roofTitleLower} ${roof.construction.id} С пароизоляцией${!roof.moistureCondensationRisk ? ' (без конденсации)' : ''}`,
             760,
             430
           )),
         ]
       : await makeDrawingBlocks(
           generateMoistureRegimeGraphSvg(calc, 'roof'),
-          `Рисунок 3.2 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению покрытия ${roof.construction.id} (сечение по пустоте)`,
+          `Рисунок 3.3 – График распределения температур t, давлений насыщенного E и водяного пара e по сечению ${roofTitleLower} ${roof.construction.id}`,
           760,
           430
         ))
@@ -1150,36 +1339,42 @@ export async function buildCourseworkWordDocument(
   children.push(
     pHeading(`4. ТЕПЛОВОЙ БАЛАНС И ВЛАЖНОСТНЫЙ РЕЖИМ ТЕХНИЧЕСКОГО ПОДПОЛЬЯ (${basement.construction.id})`, 1),
     pText(
-      `Перекрытие над техническим подпольем ${basement.construction.id} (${basement.construction.name}, условия эксплуатации «${internalConditions.basementExploitationConditions}» по Примечанию к табл. 5.2 СП 2.04.01-2020) рассчитывается с коэффициентами теплоотдачи α_в.п = ${fmtTrim(basement.alpha_v, 1)} Вт/(м²·°C) и α_п = ${fmtTrim(basement.alpha_n, 1)} Вт/(м²·°C) (${basement.alpha_n_label}, а не 23, т.к. снизу — воздух техподполья). Тепловой баланс выполнен по СП 2.04.01-2020 (Приложение К.1): приведенный прямоугольник плана ${fmtNum(tb.longSide, 1)} × ${fmtNum(tb.shortSide, 2)} м (F_пер = ${fmtNum(tb.floorArea, 1)} м²), 4 зоны пола по грунту (начало 1-й зоны по стене: ${tb.zone1WallHeightLabel}, h_1.ст = ${fmtNum(tb.zone1WallHeight, 2)} м → w_1 = ${fmtNum(tb.zones[0]?.floorStripWidth ?? 0, 2)} м), наружные стены цоколя (h_цок.ср = ${fmtNum(tb.h_plinth_avg, 2)} м, F_цок = ${fmtNum(tb.area_plinth, 2)} м², R_цок = ${fmtNum(tb.R_plinth, 2)} м²·°C/Вт, α_в.цок = ${fmtTrim(basement.alpha_v_plinth, 1)}, α_н.цок = ${fmtTrim(basement.alpha_n_plinth, 1)}) и цилиндрические инженерные сети подвала (СО, ГВС, ТС).${
+      `Перекрытие над техническим подпольем ${basement.construction.id} (${basement.construction.name}, условия эксплуатации «${internalConditions.basementExploitationConditions}» по Примечанию к табл. 5.2 СП 2.04.01-2020) рассчитывается с коэффициентами теплоотдачи α_в.п = ${fmtTrim(basement.alpha_v, 1)} Вт/(м²·°C) и α_п = ${fmtTrim(basement.alpha_n, 1)} Вт/(м²·°C) (${basement.alpha_n_label}). Тепловой баланс выполнен по СП 2.04.01-2020 (Приложение К.1): приведенный прямоугольник плана ${fmtNum(tb.longSide, 1)} × ${fmtNum(tb.shortSide, 2)} м (F_пер = ${fmtNum(tb.floorArea, 1)} м²), 4 зоны пола по грунту (начало 1-й зоны по стене: ${tb.zone1WallHeightLabel}, h_1.ст = ${fmtNum(tb.zone1WallHeight, 2)} м → w_1 = ${fmtNum(tb.zones[0]?.floorStripWidth ?? 0, 2)} м), наружные стены цоколя (h_цок.ср = ${fmtNum(tb.h_plinth_avg, 2)} м, F_цок = ${fmtNum(tb.area_plinth, 2)} м², R_цок = ${fmtNum(tb.R_plinth, 2)} м²·°C/Вт, α_в.цок = ${fmtTrim(basement.alpha_v_plinth, 1)}, α_н.цок = ${fmtTrim(basement.alpha_n_plinth, 1)}) и цилиндрические инженерные сети подвала (СО, ГВС, ТС).${
         basement.vaporBarrier
           ? ` В конструкции ПТП предусмотрена пароизоляция: ${basement.vaporBarrier.name} (δ = ${fmtTrim(basement.vaporBarrier.thicknessMm, 2)} мм, R_п = ${fmtTrim(basement.vaporBarrier.R_p, 3)} м²·ч·Па/мг; расположение: ${basement.vaporBarrier.placementLabel}).`
           : ''
       }`
     ),
+    ...makeLayerCompositionList(basement.layers),
     ...(await makeDrawingBlocks(
       generateBasementSlabDrawingSvg(calc),
-      `Рисунок 4.1 – Конструкция перекрытия над техническим подпольем ${basement.construction.id} (по рис. 1.3 А. С. Шибеко)`,
+      `Рисунок 4.1 – Конструкция перекрытия над техническим подпольем ${basement.construction.id}`,
       680,
       265
     )),
+    ...makeMaterialsWordTable(
+      `Таблица 4.1 – Теплотехнические характеристики материалов перекрытия над техподпольем`,
+      basement.layers,
+      internalConditions.basementExploitationConditions
+    ),
     pHeading('4.1. Геометрические характеристики подвала, зон пола по грунту и теплотехнический расчет перекрытия', 2),
     ...(await makeDrawingBlocks(
       generateBasementPlanZonesSvg(calc),
-      'Рисунок 4.2 – Приведенный план подвала L × B, отметки цоколя и 4 зоны пола по грунту (СП 2.04.01-2020, Прил. К.1)',
+      'Рисунок 4.2 – Приведенный план подвала L × B, отметки цоколя и 4 зоны пола по грунту',
       680,
       265
     )),
     ...pFormula(
       tb.dimensionInputMode === 'two_sides'
-        ? `F_пер = L · B = ${fmtNum(tb.longSide, 1)} · ${fmtNum(tb.shortSide, 2)} = ${fmtNum(tb.floorArea, 1)} м²;   V_п = F_пер · H_под = ${fmtNum(tb.floorArea, 1)} · ${fmtNum(tb.basementHeight, 2)} = ${fmtNum(tb.volume, 1)} м³;   h_цок.ср = ${fmtNum(tb.h_plinth_avg, 2)} м;   F_цок = ${fmtNum(tb.area_plinth, 2)} м²;   h_1.ст = ${fmtNum(tb.zone1WallHeight, 2)} м → w_1 = ${fmtNum(tb.zones[0]?.floorStripWidth ?? 0, 2)} м`
-        : `B = F_пер / L = ${fmtNum(tb.floorArea, 1)} / ${fmtNum(tb.longSide, 1)} = ${fmtNum(tb.shortSide, 2)} м;   V_п = F_пер · H_под = ${fmtNum(tb.floorArea, 1)} · ${fmtNum(tb.basementHeight, 2)} = ${fmtNum(tb.volume, 1)} м³;   h_цок.ср = ${fmtNum(tb.h_plinth_avg, 2)} м;   F_цок = ${fmtNum(tb.area_plinth, 2)} м²;   h_1.ст = ${fmtNum(tb.zone1WallHeight, 2)} м → w_1 = ${fmtNum(tb.zones[0]?.floorStripWidth ?? 0, 2)} м`,
+        ? `F_пер = L · B = ${fmtNum(tb.longSide, 1)} · ${fmtNum(tb.shortSide, 2)} = ${fmtNum(tb.floorArea, 1)} м²;   V_п = F_пер · H_под = ${fmtNum(tb.floorArea, 1)} · ${fmtNum(tb.basementHeight, 2)} = ${fmtNum(tb.volume, 1)} м³;   h_цок.ср = ${fmtNum(tb.h_plinth_avg, 2)} м;   F_цок = ${fmtNum(tb.area_plinth, 2)} м²`
+        : `B = F_пер / L = ${fmtNum(tb.floorArea, 1)} / ${fmtNum(tb.longSide, 1)} = ${fmtNum(tb.shortSide, 2)} м;   V_п = F_пер · H_под = ${fmtNum(tb.floorArea, 1)} · ${fmtNum(tb.basementHeight, 2)} = ${fmtNum(tb.volume, 1)} м³;   h_цок.ср = ${fmtNum(tb.h_plinth_avg, 2)} м;   F_цок = ${fmtNum(tb.area_plinth, 2)} м²`,
       '(4.1)'
     ),
     ...pFormula(
-      `G_вент = 0,28 · V_п · n_а · c_в · ρ_н = 0,28 · ${fmtNum(tb.volume, 1)} · ${fmtNum(tb.airExchangeRate, 2)} · 1,0 · ${fmtNum(tb.rho_out, 2)} = ${fmtNum(tb.G_vent, 2)} Вт/°C;   R_пол = ΣF_i / Σ(F_i / R_i) = ${fmtNum(tb.totalFloorGroundArea, 2)} / ${fmtNum(tb.sum_F_over_R_floor, 3)} = ${fmtNum(tb.R_floor_eq, 2)} м²·°C/Вт;   R_цок = ${fmtNum(tb.R_plinth, 2)} м²·°C/Вт`,
+      `G_вент = 0,28 · V_п · n_а · c_в · ρ_н = 0,28 · ${fmtNum(tb.volume, 1)} · ${fmtNum(tb.airExchangeRate, 2)} · 1,0 · ${fmtNum(tb.rho_out, 2)} = ${fmtNum(tb.G_vent, 2)} Вт/°C;   R_пол = ΣF_i / Σ(F_i / R_i) = ${fmtNum(tb.totalFloorGroundArea, 2)} / ${fmtNum(tb.sum_F_over_R_floor, 3)} = ${fmtNum(tb.R_floor_eq, 2)} м²·°C/Вт`,
       '(4.2)'
     ),
-    pTableCaption('Таблица 4.1 – Расчет приведенного сопротивления теплопередаче пола по грунту по 4 зонам (СП 2.04.01-2020, Прил. К.1)'),
+    pTableCaption('Таблица 4.2 – Расчет приведенного сопротивления теплопередаче пола по грунту по 4 зонам'),
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       layout: TableLayoutType.FIXED,
@@ -1187,46 +1382,50 @@ export async function buildCourseworkWordDocument(
       rows: [
         new TableRow({
           tableHeader: true,
+          cantSplit: true,
           children: [
-            makeCell('Зона', { header: true }),
-            makeCell('R_i, м²·°C/Вт', { header: true }),
-            makeCell('h_ст, м', { header: true }),
-            makeCell('w_i, м', { header: true }),
-            makeCell('F_стена, м²', { header: true }),
-            makeCell('F_пол, м²', { header: true }),
-            makeCell('F_i, м²', { header: true }),
-            makeCell('F_i / R_i, Вт/°C', { header: true }),
+            makeCell('Зона', { header: true, sizePt: 9.5 }),
+            makeCell('R_i, м²·°C/Вт', { header: true, sizePt: 9.5 }),
+            makeCell('h_ст, м', { header: true, sizePt: 9.5 }),
+            makeCell('w_i, м', { header: true, sizePt: 9.5 }),
+            makeCell('F_стена, м²', { header: true, sizePt: 9.5 }),
+            makeCell('F_пол, м²', { header: true, sizePt: 9.5 }),
+            makeCell('F_i, м²', { header: true, sizePt: 9.5 }),
+            makeCell('F_i / R_i, Вт/°C', { header: true, sizePt: 9.5 }),
           ],
         }),
         ...tb.zones.map(
           (z) =>
             new TableRow({
+              cantSplit: true,
               children: [
-                makeCell(`${z.zoneIndex}`, { bold: true }),
-                makeCell(fmtNum(z.R_zone, 1)),
-                makeCell(fmtNum(z.wallBandHeight, 2)),
-                makeCell(fmtNum(z.floorStripWidth, 2)),
-                makeCell(fmtNum(z.area_wall, 2)),
-                makeCell(fmtNum(z.area_floor, 2)),
-                makeCell(fmtNum(z.area_total, 2), { bold: true }),
-                makeCell(fmtNum(z.F_over_R, 3)),
+                makeCell(`${z.zoneIndex}`, { sizePt: 9.5 }),
+                makeCell(fmtNum(z.R_zone, 1), { sizePt: 9.5 }),
+                makeCell(fmtNum(z.wallBandHeight, 2), { sizePt: 9.5 }),
+                makeCell(fmtNum(z.floorStripWidth, 2), { sizePt: 9.5 }),
+                makeCell(fmtNum(z.area_wall, 2), { sizePt: 9.5 }),
+                makeCell(fmtNum(z.area_floor, 2), { sizePt: 9.5 }),
+                makeCell(fmtNum(z.area_total, 2), { sizePt: 9.5 }),
+                makeCell(fmtNum(z.F_over_R, 3), { sizePt: 9.5 }),
               ],
             })
         ),
         new TableRow({
+          cantSplit: true,
           children: [
             makeCell(`Итого по 4 зонам (R_пол = ${fmtNum(tb.R_floor_eq, 2)} м²·°C/Вт):`, {
               result: true,
               colSpan: 6,
               align: AlignmentType.RIGHT,
+              sizePt: 9.5,
             }),
-            makeCell(fmtNum(tb.totalFloorGroundArea, 2), { result: true }),
-            makeCell(fmtNum(tb.sum_F_over_R_floor, 3), { result: true }),
+            makeCell(fmtNum(tb.totalFloorGroundArea, 2), { result: true, sizePt: 9.5 }),
+            makeCell(fmtNum(tb.sum_F_over_R_floor, 3), { result: true, sizePt: 9.5 }),
           ],
         }),
       ],
     }),
-    pTableCaption('Таблица 4.2 – Теплопоступления от инженерных сетей в подвале (СО, ГВС, ТС — СП 2.04.01-2020, Прил. К.1)'),
+    pTableCaption('Таблица 4.3 – Теплопоступления от инженерных сетей в подвале (СО, ГВС, ТС)'),
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       layout: TableLayoutType.FIXED,
@@ -1234,6 +1433,7 @@ export async function buildCourseworkWordDocument(
       rows: [
         new TableRow({
           tableHeader: true,
+          cantSplit: true,
           children: [
             makeCell('Участок сети', { header: true, sizePt: 9 }),
             makeCell('d_вн, мм', { header: true, sizePt: 9 }),
@@ -1249,6 +1449,7 @@ export async function buildCourseworkWordDocument(
         ...tb.activeBranches.map(
           (br) =>
             new TableRow({
+              cantSplit: true,
               children: [
                 makeCell(br.label, { align: AlignmentType.LEFT, sizePt: 9 }),
                 makeCell(`${br.d_inner_mm}`, { sizePt: 9 }),
@@ -1258,11 +1459,12 @@ export async function buildCourseworkWordDocument(
                 makeCell(fmtNum(br.area, 2), { sizePt: 9 }),
                 makeCell(fmtNum(br.R_ins, 3), { sizePt: 9 }),
                 makeCell(fmtNum(br.U_branch, 2), { sizePt: 9 }),
-                makeCell(fmtNum(br.Q_num, 1), { bold: true, sizePt: 9 }),
+                makeCell(fmtNum(br.Q_num, 1), { sizePt: 9 }),
               ],
             })
         ),
         new TableRow({
+          cantSplit: true,
           children: [
             makeCell('Итого по активным инженерным сетям подвала:', {
               result: true,
@@ -1280,55 +1482,8 @@ export async function buildCourseworkWordDocument(
       `r_нар = d_вн/2 + δ_из;   R_из = δ_из/λ_из + 1/6;   F_нар = 2·π·r_нар·l;   Σ(F/R_из) = ${fmtNum(tb.sum_U_pipes, 2)} Вт/°C;   Σ(t·F/R_из) = ${fmtNum(tb.sum_Q_pipes_num, 1)} Вт`,
       '(4.2а)'
     ),
-    pTableCaption(`Таблица 4.3 – Теплотехнические характеристики слоев перекрытия над техподпольем (условия эксплуатации «${internalConditions.basementExploitationConditions}») и проверка конденсации`),
-    new Table({
-      width: { size: 100, type: WidthType.PERCENTAGE },
-      layout: TableLayoutType.FIXED,
-      borders: TABLE_BORDERS,
-      rows: [
-        new TableRow({
-          tableHeader: true,
-          children: [
-            makeCell('№ слоя', { header: true }),
-            makeCell('Материал слоя ПТП', { header: true }),
-            makeCell('Толщина δ, м', { header: true }),
-            makeCell('λ, Вт/(м·°C)', { header: true }),
-            makeCell('s, Вт/(м²·°C)', { header: true }),
-            makeCell('μ, мг/(м·ч·Па)', { header: true }),
-            makeCell('R_i, м²·°C/Вт', { header: true }),
-            makeCell('R_пi, м²·ч·Па/мг', { header: true }),
-          ],
-        }),
-        ...basement.layers.map(
-          (l, idx) =>
-            new TableRow({
-              children: [
-                makeCell(l.isVaporBarrier ? 'ПИ' : `${idx + 1}`),
-                makeCell(l.materialName, { align: AlignmentType.LEFT }),
-                makeCell(fmtNum(l.thickness, 3)),
-                makeCell(fmtTrim(l.lambda, 4)),
-                makeCell(fmtTrim(l.s, 2)),
-                makeCell(fmtTrim(l.mu, 4)),
-                makeCell(fmtNum(l.R, 3), { bold: true }),
-                makeCell(fmtNum(l.R_p, 3)),
-              ],
-            })
-        ),
-        new TableRow({
-          children: [
-            makeCell(`Итого по техподполью${basement.isRManual ? ' (R_ПТП задано вручную)' : ''}:`, { result: true, colSpan: 2, align: AlignmentType.RIGHT }),
-            makeCell(`Rптп = ${fmtNum(basement.R_ptp, 2)}`, { result: true }),
-            makeCell(`tп = ${fmtNum(basement.crawlSpaceTemp_t_p, 2)} °C`, { result: true }),
-            makeCell(`Δtп = ${fmtNum(basement.delta_t_floor, 2)} °C`, { result: true }),
-            makeCell(`τв.цок = ${fmtNum(basement.tau_v_basement_wall, 2)} °C`, { result: true }),
-            makeCell(`tр.п = ${fmtNum(basement.dew_point_basement, 2)} °C`, { result: true }),
-            makeCell(`Rп = ${fmtNum(basement.total_R_p, 2)}`, { result: true }),
-          ],
-        }),
-      ],
-    }),
     ...pFormula(
-      `${basement.R_min_symbolic} = ${basement.R_min_substituted}${basement.isRMinManual ? ` → принято пользователем: R_min.пер = ${fmtNum(basement.R_required, 2)} м²·°C/Вт` : ''};   ${rBezUtSymbolic} = ${rBezUtSubstituted}`,
+      `${basement.R_min_symbolic} = ${basement.R_min_substituted}${basement.isRMinManual ? ` → принято: R_min.пер = ${fmtNum(basement.R_required, 2)} м²·°C/Вт` : ''};   ${rBezUtSymbolic} = ${rBezUtSubstituted}`,
       '(4.3)'
     ),
     ...pFormula(
@@ -1345,10 +1500,10 @@ export async function buildCourseworkWordDocument(
         : `При снижении толщины утеплителя увеличивается теплопоступление в техподполье, что повышает расчетную температуру t_п.`
     ),
     ...pFormula(
-      `${basement.R_ptp_symbolic} = ${basement.R_ptp_substituted} (≥ R_min.пер = ${fmtNum(basement.R_required, 2)} м²·°C/Вт);   R_п.ПТП = 1/37 + ΣR_пi + 1/77 = ${fmtNum(basement.total_R_p, 2)} м²·ч·Па/мг`,
+      `${basement.R_ptp_symbolic} = ${basement.R_ptp_substituted} (≥ R_min.пер = ${fmtNum(basement.R_required, 2)} м²·°C/Вт);   R_п.ПТП = 1/37 + ${buildRpSumExpr(basement.layers)} + 1/77 = ${fmtNum(basement.total_R_p, 2)} м²·ч·Па/мг`,
       '(4.5)'
     ),
-    pHeading('4.2. Полное уравнение теплового баланса технического подполья (2 баланса: с R_min.пер и с учетом утеплителя)', 2),
+    pHeading('4.2. Полное уравнение теплового баланса технического подполья', 2),
     pText(
       `Расчет теплового баланса технического подполья по СП 2.04.01-2020 (Прил. К.1) выполняется в 2 этапа: Баланс №1 (предварительный) — при минимальном требуемом сопротивлении перекрытия R_min.пер = ${fmtNum(basement.R_required, 2)} м²·°C/Вт; Баланс №2 (окончательный) — с учетом принятого слоя утеплителя (R_ПТП = ${fmtNum(basement.R_ptp, 2)} м²·°C/Вт):`
     ),
@@ -1387,11 +1542,11 @@ export async function buildCourseworkWordDocument(
     ),
     pHeading('4.3. Проверка влажностного режима перекрытия над техподпольем (ПТП)', 2),
     ...pFormula(
-      `t_x = t_в − [(t_в − t_п) / R_ПТП] · (1/α_в.п + Σδ_i/λ_i)`,
+      `t_x = t_в − [(t_в − t_п) / R_ПТП] · (1/α_в.п + Σ_{i=1}^x (δ_i / λ_i))`,
       '(4.10)'
     ),
     ...pFormula(
-      `e_x = e_в − [(e_в − e_п) / R_п.ПТП] · (1/37 + ΣR_пi),   где e_п = (${basement.crawlSpaceRH}/100) · ${fmtNum(basement.E_p, 1)} = ${fmtNum(basement.e_p, 2)} Па`,
+      `e_x = e_в − [(e_в − e_п) / R_п.ПТП] · (1/37 + Σ_{i=1}^x R_пi),   где e_п = (${basement.crawlSpaceRH}/100) · ${fmtNum(basement.E_p, 1)} = ${fmtNum(basement.e_p, 2)} Па`,
       '(4.11)'
     ),
     ...(showBasementDual && noVbCalc
@@ -1401,7 +1556,7 @@ export async function buildCourseworkWordDocument(
           return [
             pHeading('4.3.1. Вариант 1 — Расчет влажностного режима ПТП БЕЗ пароизоляции', 3),
             ...pFormula(
-              `R_ПТП^(без ПИ) = ${fmtNum(baseNoVb.R_ptp, 2)} м²·°C/Вт;   t_п^(без ПИ) = ${fmtNum(baseNoVb.crawlSpaceTemp_t_p, 2)} °C;   R_п.ПТП^(без ПИ) = ${fmtNum(baseNoVb.total_R_p, 2)} м²·ч·Па/мг;   e_п = ${fmtNum(baseNoVb.e_p, 2)} Па`,
+              `R_п.ПТП^(без ПИ) = 1/37 + ${buildRpSumExpr(baseNoVb.layers)} + 1/77 = ${fmtNum(baseNoVb.total_R_p, 2)} м²·ч·Па/мг;   e_п = ${fmtNum(baseNoVb.e_p, 2)} Па`,
               '(4.11а)'
             ),
             ...makeStepByStepMoistureEquations(
@@ -1415,7 +1570,7 @@ export async function buildCourseworkWordDocument(
               '4а'
             ),
             ...makeProfileWordTable(
-              `Таблица 4.4а – Распределение температуры и парциального давления водяного пара в перекрытии ПТП (${basement.construction.id}) БЕЗ ПАРОИЗОЛЯЦИИ (Вариант 1)`,
+              `Таблица 4.4а – Расчетные значения температур и парциальных давлений по сечениям ПТП (${basement.construction.id}) БЕЗ пароизоляции (Вариант 1)`,
               baseNoVb.crossSectionProfile,
               false,
               'перекрытия над техподпольем',
@@ -1426,7 +1581,7 @@ export async function buildCourseworkWordDocument(
               `Принятая пароизоляция: ${baseVb.name} (δ = ${fmtTrim(baseVb.thicknessMm, 2)} мм, R_п = ${fmtTrim(baseVb.R_p, 3)} м²·ч·Па/мг; расположение: ${baseVb.placementLabel}).`
             ),
             ...pFormula(
-              `R_ПТП^(с ПИ) = ${fmtNum(basement.R_ptp, 2)} м²·°C/Вт;   t_п^(с ПИ) = ${fmtNum(basement.crawlSpaceTemp_t_p, 2)} °C;   R_п.ПТП^(с ПИ) = ${fmtNum(basement.total_R_p, 2)} м²·ч·Па/мг;   e_п = ${fmtNum(basement.e_p, 2)} Па`,
+              `R_п.ПТП^(с ПИ) = 1/37 + ${buildRpSumExpr(basement.layers)} + 1/77 = ${fmtNum(basement.total_R_p, 2)} м²·ч·Па/мг;   e_п = ${fmtNum(basement.e_p, 2)} Па`,
               '(4.11б)'
             ),
             ...makeStepByStepMoistureEquations(
@@ -1440,7 +1595,7 @@ export async function buildCourseworkWordDocument(
               '4'
             ),
             ...makeProfileWordTable(
-              `Таблица 4.4б – Распределение температуры и парциального давления водяного пара в перекрытии ПТП (${basement.construction.id}) С ПАРОИЗОЛЯЦИЕЙ (Вариант 2)`,
+              `Таблица 4.4б – Расчетные значения температур и парциальных давлений по сечениям ПТП (${basement.construction.id}) С пароизоляцией (Вариант 2)`,
               basement.crossSectionProfile,
               true,
               'перекрытия над техподпольем',
@@ -1460,7 +1615,7 @@ export async function buildCourseworkWordDocument(
             '4'
           ),
           ...makeProfileWordTable(
-            `Таблица 4.4 – Распределение температуры и парциального давления водяного пара в перекрытии над техподпольем (${basement.construction.id})`,
+            `Таблица 4.4 – Расчетные значения температур и парциальных давлений по сечениям перекрытия над техподпольем (${basement.construction.id})`,
             basement.crossSectionProfile,
             !basement.crossSectionProfile.slice(1, -1).some((p) => p.delta_margin < 0),
             'перекрытия над техподпольем',
@@ -1471,13 +1626,13 @@ export async function buildCourseworkWordDocument(
       ? [
           ...(await makeDrawingBlocks(
             generateMoistureRegimeGraphSvg(noVbCalc, 'basement', 'БЕЗ пароизоляции'),
-            `Рисунок 4.3а – График распределения температур t, давлений насыщенного E и водяного пара e по сечению перекрытия ПТП (${basement.construction.id}) БЕЗ пароизоляции (Вариант 1${noVbCalc.basement.moistureCondensationRisk ? ', с зоной конденсации' : ''})`,
+            `Рисунок 4.3а – График распределения температур t, давлений насыщенного E и водяного пара e по сечению перекрытия ПТП (${basement.construction.id}) БЕЗ пароизоляции${noVbCalc.basement.moistureCondensationRisk ? ' (с зоной конденсации)' : ''}`,
             760,
             430
           )),
           ...(await makeDrawingBlocks(
             generateMoistureRegimeGraphSvg(calc, 'basement', 'С пароизоляцией'),
-            `Рисунок 4.3б – График распределения температур t, давлений насыщенного E и водяного пара e по сечению перекрытия ПТП (${basement.construction.id}) С пароизоляцией (Вариант 2${!basement.moistureCondensationRisk ? ', без конденсации' : ''})`,
+            `Рисунок 4.3б – График распределения температур t, давлений насыщенного E и водяного пара e по сечению перекрытия ПТП (${basement.construction.id}) С пароизоляцией${!basement.moistureCondensationRisk ? ' (без конденсации)' : ''}`,
             760,
             430
           )),
@@ -1491,20 +1646,24 @@ export async function buildCourseworkWordDocument(
   );
 
   // =========================================================================
-  // РАЗДЕЛ 5. ТЕПЛОТЕХНИЧЕСКИЙ РАСЧЕТ И ВОЗДУХОПРОНИЦАЕМОСТЬ ОКОН (ТАБЛ. 5.1–5.3)
+  // РАЗДЕЛ 5. ТЕПЛОТЕХНИЧЕСКИЙ РАСЧЕТ И ВОЗДУХОПРОНИЦАЕМОСТЬ ОКОН (PDF стр. 26–30)
   // =========================================================================
+  const firstFloor = win.floors[0];
+  const groupedClassesText = groupFloorsByWindowClass(win.floors);
+
   children.push(
     pHeading(`5. ТЕПЛОТЕХНИЧЕСКИЙ РАСЧЕТ И ВОЗДУХОПРОНИЦАЕМОСТЬ ОКОН (${win.windowDef.id})`, 1),
+    pHeading('5.1. Определение приведенного сопротивления теплопередаче оконного блока', 2),
     pText(
-      `Оконный блок ${win.windowDef.id}: профильная система — ${win.windowDef.profileSystem} (R_непр = ${fmtNum(win.R_opaque, 2)} м²·°C/Вт), стеклопакет — ${win.windowDef.glazingType} (R_св = ${fmtNum(win.R_transparent, 2)} м²·°C/Вт), конструктивная схема — Вариант ${win.windowDef.typeScheme}, габариты H × B = ${win.windowDef.dim.H} × ${win.windowDef.dim.B} мм. Площади участков F_i вычисляются с точностью до 5 знаков после запятой, чтобы выполнялось точное равенство ΣF_непр + ΣF_св = F_ок.`
+      `Оконный блок ${win.windowDef.id}: профильная система — ${win.windowDef.profileSystem} (R_т.непр = ${fmtNum(win.R_opaque, 2)} м²·°C/Вт), стеклопакет — ${win.windowDef.glazingType} (R_т.св = ${fmtNum(win.R_transparent, 2)} м²·°C/Вт), конструктивная схема — Вариант ${win.windowDef.typeScheme}, габариты H × B = ${win.windowDef.dim.H} × ${win.windowDef.dim.B} мм.`
     ),
     ...(await makeDrawingBlocks(
       generateWindowDrawingSvg(calc),
-      `Рисунок 5.1 – Конструктивная схема оконного блока ${win.windowDef.id} (Вариант ${win.windowDef.typeScheme}, по рис. 6.1–6.2 А. С. Шибеко)`,
+      `Рисунок 5.1 – Конструктивная схема оконного блока ${win.windowDef.id} (Вариант ${win.windowDef.typeScheme})`,
       680,
       310
     )),
-    pTableCaption('Таблица 5.1 (6.2) – Расчет приведенного сопротивления теплопередаче окна по участкам'),
+    pTableCaption('Таблица 5.1 – Расчет площадей и термических сопротивлений элементов оконного блока'),
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       layout: TableLayoutType.FIXED,
@@ -1512,97 +1671,102 @@ export async function buildCourseworkWordDocument(
       rows: [
         new TableRow({
           tableHeader: true,
+          cantSplit: true,
           children: [
-            makeCell('№ зоны', { header: true }),
-            makeCell('Наименование участка окна', { header: true }),
-            makeCell('Ширина a_i, мм', { header: true }),
-            makeCell('Длина b_i / l_i, мм', { header: true }),
-            makeCell('Площадь F_i, м²', { header: true }),
-            makeCell('R_тi, м²·°C/Вт', { header: true }),
-            makeCell('F_i / R_тi, Вт/°C', { header: true }),
+            makeCell('Участок', { header: true, widthPct: 10 }),
+            makeCell('Наименование элемента окна', { header: true, widthPct: 38 }),
+            makeCell('Ширина, мм', { header: true, widthPct: 12 }),
+            makeCell('Высота, мм', { header: true, widthPct: 12 }),
+            makeCell('Площадь, м²', { header: true, widthPct: 14 }),
+            makeCell('R_i, м²·°C/Вт', { header: true, widthPct: 14 }),
           ],
         }),
         ...win.zones.map(
           (z) =>
             new TableRow({
+              cantSplit: true,
               children: [
-                makeCell(z.code, { bold: true }),
-                makeCell(z.name, { align: AlignmentType.LEFT }),
-                makeCell(`${z.widthMm}`),
-                makeCell(`${z.heightMm}`),
-                makeCell(fmtNum(z.area_m2, 5)),
-                makeCell(fmtNum(z.R_zone, 2)),
-                makeCell(fmtNum(z.F_over_R, 3), { bold: true }),
+                makeCell(z.code, { sizePt: 10 }),
+                makeCell(z.name, { align: AlignmentType.LEFT, sizePt: 10 }),
+                makeCell(`${z.widthMm}`, { sizePt: 10 }),
+                makeCell(`${z.heightMm}`, { sizePt: 10 }),
+                makeCell(fmtNum(z.area_m2, 5), { sizePt: 10 }),
+                makeCell(fmtNum(z.R_zone, 2), { sizePt: 10 }),
               ],
             })
         ),
         new TableRow({
+          cantSplit: true,
           children: [
-            makeCell('Итого по непрозрачной части (профиль, уч. 1–9):', {
+            makeCell('ИТОГО ПО ОКОННОМУ БЛОКУ', {
               result: true,
               colSpan: 4,
               align: AlignmentType.RIGHT,
+              sizePt: 10,
             }),
-            makeCell(fmtNum(win.area_opaque, 5), { result: true }),
-            makeCell(fmtNum(win.R_opaque, 2), { result: true }),
-            makeCell(fmtNum(win.F_over_R_opaque, 3), { result: true }),
+            makeCell(fmtNum(win.area_total, 5), { result: true, sizePt: 10 }),
+            makeCell(fmtNum(win.R_actual, 2), { result: true, sizePt: 10 }),
           ],
         }),
         new TableRow({
+          cantSplit: true,
           children: [
-            makeCell('Итого по светопрозрачной части (остекление, уч. I–II):', {
-              result: true,
+            makeCell('Итого по непрозрачной части', {
+              bold: true,
               colSpan: 4,
               align: AlignmentType.RIGHT,
+              sizePt: 10,
             }),
-            makeCell(fmtNum(win.area_transparent, 5), { result: true }),
-            makeCell(fmtNum(win.R_transparent, 2), { result: true }),
-            makeCell(fmtNum(win.F_over_R_transparent, 3), { result: true }),
+            makeCell(fmtNum(win.area_opaque, 5), { bold: true, sizePt: 10 }),
+            makeCell(fmtNum(win.R_opaque, 2), { bold: true, sizePt: 10 }),
           ],
         }),
         new TableRow({
+          cantSplit: true,
           children: [
-            makeCell('Итого по окну (F_ок, R_т.ок, Σ(F_i/R_тi)):', {
-              result: true,
+            makeCell('Итого по светопрозрачной части', {
+              bold: true,
               colSpan: 4,
               align: AlignmentType.RIGHT,
+              sizePt: 10,
             }),
-            makeCell(fmtNum(win.area_total, 5), { result: true }),
-            makeCell(fmtNum(win.R_actual, 2), { result: true }),
-            makeCell(fmtNum(win.sum_F_over_R, 3), { result: true }),
+            makeCell(fmtNum(win.area_transparent, 5), { bold: true, sizePt: 10 }),
+            makeCell(fmtNum(win.R_transparent, 2), { bold: true, sizePt: 10 }),
           ],
         }),
       ],
     }),
     ...pFormula(
-      `R_т.ок = Σ F_i / Σ(F_i / R_тi) = ${fmtNum(win.area_total, 5)} / (${fmtNum(win.F_over_R_opaque, 3)} + ${fmtNum(win.F_over_R_transparent, 3)}) = ${fmtNum(win.area_total, 5)} / ${fmtNum(win.sum_F_over_R, 3)} = ${fmtNum(win.R_actual, 2)} м²·°C/Вт ≥ R_т.норм = ${fmtNum(win.R_norm, 2)} м²·°C/Вт`,
-      '(5.1)'
+      `R_т.ок = F_ок / (F_непр / R_т.непр + F_св / R_т.св) = ${fmtNum(win.area_total, 5)} / (${fmtNum(win.area_opaque, 5)} / ${fmtNum(win.R_opaque, 2)} + ${fmtNum(win.area_transparent, 5)} / ${fmtNum(win.R_transparent, 2)}) = ${fmtNum(win.R_actual, 2)} м²·°C/Вт`,
+      '(5.1)',
+      `Условие R_т.ок = ${fmtNum(win.R_actual, 2)} м²·°C/Вт ${win.isCompliant ? '≥' : '<'} R_т.норм = ${fmtNum(win.R_norm, 2)} м²·°C/Вт ${win.isCompliant ? 'выполняется' : 'не выполняется'}.`
     ),
-    pHeading('5.2. Поэтажный расчет разности давлений Δp_i и требуемого класса воздухопроницаемости окон', 2),
+    pHeading('5.2. Расчет воздухопроницаемости окон по этажам здания', 2),
     ...(await makeDrawingBlocks(
       generateBuildingAirflowDrawingSvg(calc),
-      'Рисунок 5.2 – Расчетная схема здания для определения воздухопроницаемости окон (по рис. 6.4 А. С. Шибеко)',
+      'Рисунок 5.2 – Расчетная схема здания для определения воздухопроницаемости окон',
       680,
       280
     )),
     ...pFormula(
-      `ρ_н = 353 / (273 + t_н) = 353 / (273 + (${fmtNum(climate.t_coldest_5days_092, 0)})) = ${fmtNum(win.rho_n, 2)} кг/м³;   ρ_в = 353 / (273 + t_в) = 353 / (273 + ${fmtNum(internalConditions.t_v, 0)}) = ${fmtNum(win.rho_v, 2)} кг/м³;   ρ_н − ρ_в = ${fmtNum(win.delta_rho, 2)} кг/м³`,
+      `ρ_н = 353 / (273 + t_н) = 353 / (273 + (${fmtNum(climate.t_coldest_5days_092, 0)})) = ${fmtNum(win.rho_n, 2)} кг/м³;   ρ_в = 353 / (273 + t_в) = 353 / (273 + ${fmtNum(internalConditions.t_v, 0)}) = ${fmtNum(win.rho_v, 2)} кг/м³`,
       '(5.2)'
     ),
     ...pFormula(
       `Δp_i = (H − h_i) · g · (ρ_н − ρ_в) + 0,5 · ρ_н · v_ср² · (c_н − c_п) · k_i`,
-      '(5.3 / 6.2)',
-      `где H = h_цок + N·H_эт${win.hasAttic ? ' + 2,0' : ''} + ${fmtNum(win.shaftHeight, 1)} = ${fmtNum(win.h_plinth, 2)} + ${cipher.floorsCount}·${fmtNum(win.floorHeight, 2)}${win.hasAttic ? ' + 2,0' : ''} + ${fmtNum(win.shaftHeight, 1)} = ${fmtNum(win.H_building, 2)} м (${win.hasAttic ? 'с чердаком' : 'без чердака'}, H/d = ${fmtNum(win.H_over_d, 2)}); h_i = h_цок + ${fmtNum(win.floorHeight / 2, 2)} + ${fmtNum(win.floorHeight, 2)}·(i − 1) — высота центра окна i-го этажа, м; g = 9,81 м/с²; v_ср = ${fmtNum(win.v_sr, 1)} м/с; c_н − c_п = ${
+      '(5.3)',
+      `где H = h_цок + N·H_эт${win.hasAttic ? ' + 2,0' : ''} + ${fmtNum(win.shaftHeight, 1)} = ${fmtNum(win.h_plinth, 2)} + ${cipher.floorsCount}·${fmtNum(win.floorHeight, 2)}${win.hasAttic ? ' + 2,0' : ''} + ${fmtNum(win.shaftHeight, 1)} = ${fmtNum(win.H_building, 2)} м (${win.hasAttic ? 'с чердаком' : 'без чердака'}, H/d = ${fmtNum(win.H_over_d, 2)}); h_i = h_цок + ${fmtNum(win.floorHeight / 2, 2)} + ${fmtNum(win.floorHeight, 2)}·(i − 1) — отметка центра окна i-го этажа, м; g = 9,81 м/с²; v_ср = ${fmtNum(win.v_sr, 1)} м/с; c_н − c_п = ${
         win.isManualDeltaC
           ? `${fmtNum(win.delta_c, 4)} (введено пользователем)`
           : `${fmtNum(win.c_n, 1)} − (${fmtNum(win.c_p, 4)}) = ${fmtNum(win.delta_c, 4)}`
-      }; k_i — коэффициент изменения скоростного напора ветра по высоте для типа местности «${win.terrainType}» (${win.terrainReason}; ${win.isTerrainManual ? 'выбран вручную' : `автоматически по г. ${climate.name}`}).`
+      }; k_i — коэффициент изменения скоростного напора ветра по высоте для типа местности «${win.terrainType}» (${win.terrainReason}).`
     ),
     ...pFormula(
-      `R_в.тр = (1 / G_норм) · (Δp_i / Δp_0)^(2/3),   где G_норм = ${fmtNum(win.G_norm, 1)} кг/(м²·ч), Δp_0 = 10 Па`,
-      '(5.4 / 6.3)'
+      `R_в.тр = (1 / G_норм) · (Δp_i / Δp_0)^(2/3)`,
+      '(5.4)',
+      `где G_норм = ${fmtNum(win.G_norm, 1)} кг/(м²·ч) — нормативная воздухопроницаемость окон; Δp_0 = 10 Па.`
     ),
-    pTableCaption('Таблица 5.2 (6.1) – Классификация окон по воздухопроницаемости при Δp_0 = 10 Па (СТБ 939-2013)'),
+    pTableCaption('Таблица 5.2 – Классификация окон по воздухопроницаемости при Δp_0 = 10 Па (СТБ 939-2013)'),
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       layout: TableLayoutType.FIXED,
@@ -1610,26 +1774,47 @@ export async function buildCourseworkWordDocument(
       rows: [
         new TableRow({
           tableHeader: true,
+          cantSplit: true,
           children: [
-            makeCell('Класс по воздухопроницаемости', { header: true }),
-            makeCell('Объемная воздухопроницаемость Q_10, м³/(ч·м²)', { header: true }),
-            makeCell('Сопротивление воздухопроницанию R_в, (м²·ч)/кг', { header: true }),
+            makeCell('Класс по воздухопроницаемости', { header: true, widthPct: 30 }),
+            makeCell('Объемная воздухопроницаемость Q_10, м³/(ч·м²)', { header: true, widthPct: 35 }),
+            makeCell('Сопротивление воздухопроницанию R_в, (м²·ч)/кг', { header: true, widthPct: 35 }),
           ],
         }),
         ...WINDOW_AIR_PERMEABILITY_CLASSES.map(
           (row) =>
             new TableRow({
+              cantSplit: true,
               children: [
-                makeCell(`Класс ${row.classLetter}`, { bold: true }),
-                makeCell(row.volumePermeabilityRange),
-                makeCell(row.rvRangeText, { bold: true }),
+                makeCell(`Класс ${row.classLetter}`, { sizePt: 10 }),
+                makeCell(row.volumePermeabilityRange, { sizePt: 10 }),
+                makeCell(row.rvRangeText, { sizePt: 10 }),
               ],
             })
         ),
       ],
     }),
+    ...(firstFloor
+      ? [
+          pText(
+            `Пример расчета для 1-го этажа (i = 1, h_1 = ${fmtNum(firstFloor.height, 2)} м, k_1 = ${fmtNum(firstFloor.k_i, 3)}):`
+          ),
+          ...pFormula(
+            `Δp_грав,1 = (${fmtNum(win.H_building, 2)} − ${fmtNum(firstFloor.height, 2)}) · 9,81 · (${fmtNum(win.rho_n, 2)} − ${fmtNum(win.rho_v, 2)}) = ${fmtNum(firstFloor.delta_p_grav, 2)} Па`,
+            '(5.5)'
+          ),
+          ...pFormula(
+            `Δp_ветр,1 = 0,5 · ${fmtNum(win.rho_n, 2)} · ${fmtNum(win.v_sr, 1)}² · ${fmtNum(win.delta_c, 4)} · ${fmtNum(firstFloor.k_i, 3)} = ${fmtNum(firstFloor.delta_p_wind, 2)} Па`,
+            '(5.6)'
+          ),
+          ...pFormula(
+            `Δp_1 = ${fmtNum(firstFloor.delta_p_grav, 2)} + ${fmtNum(firstFloor.delta_p_wind, 2)} = ${fmtNum(firstFloor.delta_p, 2)} Па;   R_в.тр,1 = (1 / ${fmtNum(win.G_norm, 1)}) · (${fmtNum(firstFloor.delta_p, 2)} / 10)^(2/3) = ${fmtNum(firstFloor.R_v_required, 3)} (м²·ч)/кг;   1,2 · R_в.тр,1 = ${fmtNum(firstFloor.R_v_max, 3)} (м²·ч)/кг`,
+            '(5.7)'
+          ),
+        ]
+      : []),
     pTableCaption(
-      'Таблица 5.3 (6.3 и 6.4) – Поэтажный расчет разности давлений Δp_i, требуемого сопротивления воздухопроницанию R_в.тр и выбор класса окон по СТБ 939-2013'
+      'Таблица 5.3 – Поэтажный расчет разности давлений Δp_i, требуемого сопротивления воздухопроницанию R_в.тр и выбор класса окон по СТБ 939-2013'
     ),
     new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
@@ -1638,40 +1823,54 @@ export async function buildCourseworkWordDocument(
       rows: [
         new TableRow({
           tableHeader: true,
+          cantSplit: true,
           children: [
-            makeCell('Этаж', { header: true, sizePt: 9 }),
-            makeCell('h_i, м', { header: true, sizePt: 9 }),
-            makeCell('k_i', { header: true, sizePt: 9 }),
-            makeCell('ρ_н, кг/м³', { header: true, sizePt: 9 }),
-            makeCell('ρ_в, кг/м³', { header: true, sizePt: 9 }),
-            makeCell('Δp_грав, Па', { header: true, sizePt: 9 }),
-            makeCell('Δp_ветр, Па', { header: true, sizePt: 9 }),
-            makeCell('Δp_i, Па', { header: true, sizePt: 9 }),
-            makeCell('R_в.тр, (м²·ч)/кг', { header: true, sizePt: 9 }),
-            makeCell('1,2 · R_в.тр', { header: true, sizePt: 9 }),
-            makeCell('Класс окна (СТБ 939)', { header: true, sizePt: 9 }),
+            makeCell('Этаж', { header: true, sizePt: 8.5 }),
+            makeCell('h_i, м', { header: true, sizePt: 8.5 }),
+            makeCell('k_i', { header: true, sizePt: 8.5 }),
+            makeCell('ρ_н, кг/м³', { header: true, sizePt: 8.5 }),
+            makeCell('ρ_в, кг/м³', { header: true, sizePt: 8.5 }),
+            makeCell('Δp_грав, Па', { header: true, sizePt: 8.5 }),
+            makeCell('Δp_ветр, Па', { header: true, sizePt: 8.5 }),
+            makeCell('Δp_i, Па', { header: true, sizePt: 8.5 }),
+            makeCell('R_в.тр, (м²·ч)/кг', { header: true, sizePt: 8.5 }),
+            makeCell('1,2 · R_в.тр', { header: true, sizePt: 8.5 }),
+            makeCell('Класс окна', { header: true, sizePt: 8.5 }),
           ],
         }),
-        ...win.floors.map(
-          (fl) =>
-            new TableRow({
-              children: [
-                makeCell(`${fl.floor}`, { bold: true, sizePt: 9 }),
-                makeCell(fmtNum(fl.height, 2), { sizePt: 9 }),
-                makeCell(fmtNum(fl.k_i, 3), { sizePt: 9 }),
-                makeCell(fmtNum(win.rho_n, 2), { sizePt: 9 }),
-                makeCell(fmtNum(win.rho_v, 2), { sizePt: 9 }),
-                makeCell(fmtNum(fl.delta_p_grav, 2), { sizePt: 9 }),
-                makeCell(fmtNum(fl.delta_p_wind, 2), { sizePt: 9 }),
-                makeCell(fmtNum(fl.delta_p, 2), { bold: true, sizePt: 9 }),
-                makeCell(fmtNum(fl.R_v_required, 3), { bold: true, sizePt: 9 }),
-                makeCell(fmtNum(fl.R_v_max, 3), { sizePt: 9 }),
-                makeCell(fl.windowClassRangeText || fl.windowClass, { result: true, sizePt: 9 }),
-              ],
-            })
-        ),
+        ...win.floors.map((fl, idx) => {
+          const cells: TableCell[] = [
+            makeCell(`${fl.floor}`, { sizePt: 8.5 }),
+            makeCell(fmtNum(fl.height, 2), { sizePt: 8.5 }),
+            makeCell(fmtNum(fl.k_i, 3), { sizePt: 8.5 }),
+          ];
+          // Вертикальное объединение ячеек ρ_н и ρ_в на всю высоту таблицы (как в PDF стр. 30)
+          if (idx === 0) {
+            cells.push(
+              makeCell(fmtNum(win.rho_n, 2), { rowSpan: win.floors.length, sizePt: 8.5 }),
+              makeCell(fmtNum(win.rho_v, 2), { rowSpan: win.floors.length, sizePt: 8.5 })
+            );
+          }
+          cells.push(
+            makeCell(fmtNum(fl.delta_p_grav, 2), { sizePt: 8.5 }),
+            makeCell(fmtNum(fl.delta_p_wind, 2), { sizePt: 8.5 }),
+            makeCell(fmtNum(fl.delta_p, 2), { sizePt: 8.5 }),
+            makeCell(fmtNum(fl.R_v_required, 3), { sizePt: 8.5 }),
+            makeCell(fmtNum(fl.R_v_max, 3), { sizePt: 8.5 }),
+            makeCell(fl.windowClassRangeText || fl.windowClass, { bold: true, sizePt: 8.5 })
+          );
+          return new TableRow({ cantSplit: true, children: cells });
+        }),
       ],
-    })
+    }),
+    ...(groupedClassesText
+      ? [
+          pText(
+            `По результатам расчёта (таблица 5.3) по этажам здания принимаются оконные блоки по СТБ 939-2013: ${groupedClassesText}.`,
+            { sizePt: 12, spaceBeforeTwips: 80 }
+          ),
+        ]
+      : [])
   );
 
   // =========================================================================
@@ -1680,16 +1879,16 @@ export async function buildCourseworkWordDocument(
   children.push(
     pHeading('ЗАКЛЮЧЕНИЕ', 1),
     pText(
-      `1. Для наружной стены ${wall.construction.id} принята толщина утеплителя «${wall.insulation.name}» δ_ут = ${fmtNum(wall.delta_insulation_adopted, 3)} м (${Math.round(wall.delta_insulation_adopted * 1000)} мм). Общее сопротивление теплопередаче R_0 = ${fmtNum(wall.R_total, 2)} м²·°C/Вт ≥ R_т.пр = ${fmtNum(wall.R_required, 2)} м²·°C/Вт. Температура внутренней поверхности τ_в = ${fmtNum(wall.tau_v_min, 2)} °C > t_р = ${fmtNum(wall.dew_point, 2)} °C.`
+      `1. Для наружной стены ${wall.construction.id} принята толщина утеплителя «${wall.insulation.name}» δ_ут = ${fmtNum(wall.delta_insulation_adopted, 3)} м (${Math.round(wall.delta_insulation_adopted * 1000)} мм). Общее сопротивление теплопередаче R_0 = ${fmtNum(wall.R_total, 2)} м²·°C/Вт ≥ R_пр = ${fmtNum(wall.R_required, 2)} м²·°C/Вт. Температура внутренней поверхности τ_в = ${fmtNum(wall.tau_v_min, 2)} °C > t_р = ${fmtNum(wall.dew_point, 2)} °C.`
     ),
     pText(
-      `2. Для покрытия ${roof.construction.id} (сечение по пустоте) принята толщина утеплителя δ_ут = ${fmtNum(roof.delta_insulation_adopted, 3)} м (${Math.round(roof.delta_insulation_adopted * 1000)} мм). Фактическое сопротивление теплопередаче R_0^ф = ${fmtNum(roofVoidR, 2)} м²·°C/Вт ≥ R_т.пр = ${fmtNum(roof.R_required, 2)} м²·°C/Вт.`
+      `2. Для покрытия ${roof.construction.id} (сечение по пустоте) приведенное сопротивление многопустотной плиты R_пл = ${fmtNum(roof.hollowCore.R_slab, 3)} м²·°C/Вт, принята толщина утеплителя δ_ут = ${fmtNum(roof.delta_insulation_adopted, 3)} м (${Math.round(roof.delta_insulation_adopted * 1000)} мм). Фактическое сопротивление теплопередаче R_0^ф = ${fmtNum(roofVoidR, 2)} м²·°C/Вт ≥ R_пр = ${fmtNum(roof.R_required, 2)} м²·°C/Вт.`
     ),
     pText(
       `3. Для перекрытия над техническим подпольем ${basement.construction.id} сопротивление теплопередаче R_ПТП = ${fmtNum(basement.R_ptp, 2)} м²·°C/Вт, температура воздуха в подполье из уравнения теплового баланса t_п = ${fmtNum(basement.crawlSpaceTemp_t_p, 2)} °C, температурный перепад на полу первого этажа Δt_п = ${fmtNum(basement.delta_t_floor, 2)} °C ≤ ${fmtNum(basement.delta_t_floor_norm, 1)} °C.`
     ),
     pText(
-      `4. Приведенное сопротивление теплопередаче окна ${win.windowDef.id} составляет R_т.ок = ${fmtNum(win.R_actual, 2)} м²·°C/Вт ≥ ${fmtNum(win.R_norm, 2)} м²·°C/Вт. Для всех ${cipher.floorsCount} этажей здания определены разности давлений Δp_i и назначены классы воздухопроницаемости окон по СТБ 939-2013.`
+      `4. Приведенное сопротивление теплопередаче окна ${win.windowDef.id} составляет R_т.ок = ${fmtNum(win.R_actual, 2)} м²·°C/Вт ≥ ${fmtNum(win.R_norm, 2)} м²·°C/Вт. Назначены классы воздухопроницаемости окон по СТБ 939-2013: ${groupedClassesText || 'согласно таблице 5.3'}.`
     ),
     pHeading('СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ', 1),
     pText(
@@ -1718,10 +1917,10 @@ export async function buildCourseworkWordDocument(
         properties: {
           page: {
             margin: {
-              top: 709, // ~12.5 мм (рамка ЕСКД на 8 мм)
+              top: 709, // ~12.5 мм (рамка ЕСКД)
               bottom: 709,
-              left: 1417, // 25 мм (рамка ЕСКД слева на ~20 мм)
-              right: 567, // 10 мм (рамка ЕСКД справа на ~5.5 мм)
+              left: 1417, // 25 мм (рамка ЕСКД слева)
+              right: 567, // 10 мм (рамка ЕСКД справа)
             },
             borders: {
               pageBorders: {

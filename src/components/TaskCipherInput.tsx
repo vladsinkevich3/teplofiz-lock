@@ -287,8 +287,8 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
                   onClick={onExportWord}
                   title={
                     isWordLicensed
-                      ? 'Оба ключа активны — скачивание Word (.docx) открыто'
-                      : 'Для скачивания Word (.docx) активируйте оба ключа: Шифр и Подвал'
+                      ? 'Оба ключа активны — скачивание Word (.docx) открыто без пароля'
+                      : 'Скачивание Word (.docx) доступно по паролю или при активации обоих ключей (Шифр + Подвал)'
                   }
                   className="px-4 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow-lg shadow-indigo-950/50 transition flex items-center justify-center space-x-2 cursor-pointer"
                 >

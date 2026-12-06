@@ -301,5 +301,35 @@ service cloud.firestore {
         );
       allow delete: if isVerifiedUser() && isValidKeyHash(keyHash) && isAdmin();
     }
+
+    // 8. Public Non-Sensitive App Settings (Creator / Administrator Contact Card)
+    function isValidCreatorContact(data) {
+      return data.keys().hasAll([
+          'fullName', 'shortName', 'groupName', 'telegram', 'university', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'fullName', 'shortName', 'groupName', 'telegram', 'university', 'updatedBy', 'updatedAt'
+        ])
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 140
+        && data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 80
+        && data.groupName is string && data.groupName.size() <= 40
+        && data.telegram is string && data.telegram.size() >= 4 && data.telegram.size() <= 65
+        && data.telegram.matches('^@[A-Za-z0-9_]{3,64}$')
+        && data.university is string && data.university.size() >= 1 && data.university.size() <= 200
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    match /app_settings/{docId} {
+      allow get: if docId == 'creator_contact';
+      allow list: if false;
+      allow create, update: if docId == 'creator_contact'
+        && isVerifiedUser()
+        && isAdmin()
+        && isValidCreatorContact(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if docId == 'creator_contact' && isVerifiedUser() && isAdmin();
+    }
   }
 }
