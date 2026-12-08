@@ -18,6 +18,8 @@ import {
   Grid,
   CheckCircle2,
   AlertTriangle,
+  Download,
+  FileCode2,
 } from 'lucide-react';
 import { FullCourseworkCalculation } from '../logic/calculations';
 import {
@@ -27,6 +29,11 @@ import {
   buildAutoCadCoordinates,
   extractSurfaceProfilePoints,
 } from '../logic/autocadExport';
+import {
+  downloadMoistureGraphDwg,
+  downloadAllMoistureGraphsDwg,
+  downloadMoistureGraphDxf,
+} from '../export/autocadDwgExport';
 import { NumericInput } from './NumericInput';
 
 export type AutoCadTarget = 'wall' | 'roof_void' | 'basement';
@@ -123,6 +130,52 @@ export const AutoCadCalculator: React.FC<AutoCadCalculatorProps> = ({
       : { ...DEFAULT_AUTOCAD_SETTINGS }
   );
   const [copiedKey, setCopiedKey] = useState<'t' | 'E' | 'e' | null>(null);
+  const [exportNotice, setExportNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const showExportNotice = (type: 'ok' | 'err', text: string) => {
+    setExportNotice({ type, text });
+    window.setTimeout(() => {
+      setExportNotice((prev) => (prev?.text === text ? null : prev));
+    }, 4500);
+  };
+
+  const handleDownloadDwg = () => {
+    try {
+      const filename = downloadMoistureGraphDwg(calc, target, settings);
+      showExportNotice(
+        'ok',
+        `Файл ${filename} сформирован (нативный AutoCAD 2024 .dwg, AC1032, высота рамки H = ${settings.frameHeightMm} мм = высота чертежа, угол в #0,0).`
+      );
+    } catch (err) {
+      console.error('Ошибка экспорта DWG:', err);
+      showExportNotice('err', 'Не удалось сформировать .dwg. Попробуйте резервный экспорт .dxf.');
+    }
+  };
+
+  const handleDownloadAllDwg = () => {
+    try {
+      const filename = downloadAllMoistureGraphsDwg(calc, {
+        [target]: settings,
+      });
+      showExportNotice(
+        'ok',
+        `Файл ${filename} сформирован (все 3 графика: Стена, Покрытие и ПТП в одном .dwg для AutoCAD 2024).`
+      );
+    } catch (err) {
+      console.error('Ошибка экспорта общего DWG:', err);
+      showExportNotice('err', 'Не удалось сформировать общий .dwg.');
+    }
+  };
+
+  const handleDownloadDxf = () => {
+    try {
+      const filename = downloadMoistureGraphDxf(calc, target, settings);
+      showExportNotice('ok', `Резервный файл ${filename} (ASCII DXF, AC1032) успешно скачан.`);
+    } catch (err) {
+      console.error('Ошибка экспорта DXF:', err);
+      showExportNotice('err', 'Не удалось сформировать .dxf.');
+    }
+  };
 
   const handleSelectTarget = (newTarget: AutoCadTarget) => {
     setTarget(newTarget);
@@ -220,7 +273,8 @@ export const AutoCadCalculator: React.FC<AutoCadCalculatorProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-1">
-              Автоматический пересчет температур t(x) и давлений пара E(x), e(x) в координаты X,Y для вставки прямо в командную строку AutoCAD и дублирование на листе Excel «AutoCAD_Графики».
+              Прямой экспорт готовых чертежей <strong className="text-cyan-300">.dwg для AutoCAD 2024 (AC1032)</strong> и автоматический пересчет температур t(x) и давлений пара E(x), e(x) в координаты X,Y для команды ПОЛИЛИНИЯ (PLINE).
+              {onExportExcel && ' Доступно также дублирование на листе Excel «AutoCAD_Графики».'}
             </p>
           </div>
 
@@ -271,6 +325,82 @@ export const AutoCadCalculator: React.FC<AutoCadCalculatorProps> = ({
           </div>
         </div>
 
+        {/* Панель прямого экспорта .DWG для AutoCAD 2024 (AC1032) */}
+        <div
+          data-testid="autocad-dwg-export-bar"
+          className="rounded-xl bg-gradient-to-r from-cyan-950/60 via-slate-950/90 to-blue-950/60 border border-cyan-500/40 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+        >
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-bold text-white">
+                Экспорт готового чертежа .DWG для AutoCAD 2024
+              </span>
+              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 font-mono">
+                AC1032 · 1:1 мм · #0,0
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-300 leading-relaxed">
+              Все слои строго по инструкции (<span className="font-mono text-rose-300">График_t</span>,{' '}
+              <span className="font-mono text-sky-300">График_E_нас</span>,{' '}
+              <span className="font-mono text-amber-300">График_e_парц</span> пунктир DASHED,{' '}
+              <span className="font-mono text-slate-300">Штриховка</span> на заднем плане,{' '}
+              <span className="font-mono text-slate-300">Сетка_Оси</span>,{' '}
+              <span className="font-mono text-slate-300">Подписи</span> с маскировкой фона).{' '}
+              <strong className="text-amber-300">
+                Высота рамки H ({data.settings.frameHeightMm} мм) — это высота чертежа!
+              </strong>
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="autocad-download-dwg-btn"
+              onClick={handleDownloadDwg}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white shadow-lg shadow-cyan-950/60 transition cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>Скачать .DWG (AutoCAD 2024)</span>
+            </button>
+            <button
+              type="button"
+              data-testid="autocad-download-all-dwg-btn"
+              onClick={handleDownloadAllDwg}
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold bg-blue-700 hover:bg-blue-600 text-white border border-blue-500/40 transition cursor-pointer"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Все 3 графика в одном .DWG</span>
+            </button>
+            <button
+              type="button"
+              data-testid="autocad-download-dxf-btn"
+              onClick={handleDownloadDxf}
+              title="Резервный ASCII DXF (AC1032) для AutoCAD 2024 / NanoCAD / КОМПАС-3D"
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
+            >
+              <FileCode2 className="w-3.5 h-3.5 text-slate-300" />
+              <span>Скачать .DXF</span>
+            </button>
+          </div>
+        </div>
+
+        {exportNotice && (
+          <div
+            data-testid="autocad-export-notice"
+            className={`px-3.5 py-2.5 rounded-xl text-xs flex items-center gap-2 border ${
+              exportNotice.type === 'ok'
+                ? 'bg-emerald-950/50 border-emerald-600/50 text-emerald-200'
+                : 'bg-rose-950/50 border-rose-600/50 text-rose-200'
+            }`}
+          >
+            {exportNotice.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            )}
+            <span>{exportNotice.text}</span>
+          </div>
+        )}
+
         {/* Пресеты масштаба и ручной ввод параметров рамки */}
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -307,13 +437,18 @@ export const AutoCadCalculator: React.FC<AutoCadCalculatorProps> = ({
           {/* Ввод параметров шкал */}
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 bg-slate-950/70 p-4 rounded-xl border border-slate-800/80">
             <label className="block">
-              <span className="text-[11px] text-slate-400 block mb-1">Высота рамки H (мм)</span>
+              <span className="text-[11px] text-amber-300 font-semibold block mb-1">
+                Высота рамки H (мм)
+              </span>
               <NumericInput
                 min={50}
                 value={settings.frameHeightMm}
                 onChange={(v) => updateNumeric('frameHeightMm', String(v))}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-sm font-mono text-amber-300 focus:outline-none focus:border-cyan-500"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-amber-500/50 text-sm font-mono text-amber-300 focus:outline-none focus:border-cyan-500"
               />
+              <span className="text-[10px] text-amber-200/80 block mt-0.5 leading-tight">
+                = высота чертежа (1:1)
+              </span>
             </label>
             <label className="block">
               <span className="text-[11px] text-slate-400 block mb-1">t min (°C)</span>
@@ -387,8 +522,11 @@ export const AutoCadCalculator: React.FC<AutoCadCalculatorProps> = ({
               <div className="mt-1.5 text-base font-bold font-mono text-white">
                 W = {data.frameWidthMm} мм × H = {data.settings.frameHeightMm} мм
               </div>
+              <div className="text-[11px] text-amber-300/95 font-medium mt-0.5">
+                Высота рамки H — это высота чертежа (1:1 в мм)
+              </div>
               <div className="text-[11px] text-slate-400 mt-0.5">
-                Левый нижний угол перенести в <span className="font-mono text-cyan-300 font-semibold">#0,0</span>
+                Левый нижний угол привязан к <span className="font-mono text-cyan-300 font-semibold">#0,0</span>
               </div>
             </div>
 
@@ -685,7 +823,7 @@ export const AutoCadCalculator: React.FC<AutoCadCalculatorProps> = ({
               <span>Слои, разрез 1:1 и порядок штриховок</span>
             </div>
             <p className="text-slate-400 leading-relaxed">
-              Вычертите разрез конструкции в натуральную величину в миллиметрах (ширина <strong className="text-white">{data.frameWidthMm} мм</strong>) и рамку высотой <strong className="text-white">{data.settings.frameHeightMm} мм</strong>. Создайте отдельные слои: <span className="text-rose-300 font-mono">График_t</span> (красный, 0.35 мм), <span className="text-sky-300 font-mono">График_E</span> (синий, 0.35 мм), <span className="text-amber-300 font-mono">График_e</span> (оранжевый пунктир, 0.35 мм) и <span className="text-slate-300 font-mono">Сетка_Оси</span> (серый, 0.15 мм). Выполните штриховку слоев, затем выделите все штриховки → ПКМ → <strong>«Порядок прорисовки» → «На задний план»</strong>, чтобы они не перекрывали линии графиков.
+              Вы можете <strong className="text-cyan-300">сразу скачать готовый .dwg для AutoCAD 2024</strong> кнопкой выше — в нём уже созданы все слои, разрез, штриховки на заднем плане, сетка, подписи с маскировкой фона и привязка к <span className="font-mono text-cyan-300">#0,0</span>. При ручном построении вычертите разрез в натуральную величину в миллиметрах (ширина <strong className="text-white">{data.frameWidthMm} мм</strong>) и рамку высотой <strong className="text-amber-300">{data.settings.frameHeightMm} мм (высота рамки H — это высота чертежа!)</strong>. Создайте слои: <span className="text-rose-300 font-mono">График_t</span> (красный, 0.35 мм), <span className="text-sky-300 font-mono">График_E</span> (синий, 0.35 мм), <span className="text-amber-300 font-mono">График_e</span> (оранжевый пунктир, 0.35 мм) и <span className="text-slate-300 font-mono">Сетка_Оси</span> (серый, 0.15 мм). Штриховки отправьте на задний план (ПКМ → <strong>«Порядок прорисовки» → «На задний план»</strong>).
             </p>
           </div>
 
@@ -715,7 +853,7 @@ export const AutoCadCalculator: React.FC<AutoCadCalculatorProps> = ({
               <span>Автопостроение кривых командой ПОЛИЛИНИЯ</span>
             </div>
             <p className="text-slate-400 leading-relaxed">
-              Сделайте текущим слой <span className="text-rose-300 font-mono">График_t</span>. Введите команду <strong className="text-white font-mono">ПОЛИЛИНИЯ</strong> (<span className="font-mono">PLINE</span>) → <strong className="text-white">Enter</strong>. Нажмите кнопку <strong>«Копировать»</strong> для кривой t выше (или скопируйте диапазон координат из листа <span className="font-mono text-emerald-300">AutoCAD_Графики</span> в Excel), кликните <strong>внутрь поля командной строки</strong> внизу AutoCAD, нажмите <strong className="text-white font-mono">Ctrl+V</strong>, затем <strong className="text-white">Enter</strong> / <strong className="text-white">Esc</strong>. Повторите для слоев <span className="text-sky-300 font-mono">График_E</span> и <span className="text-amber-300 font-mono">График_e</span>.
+              Сделайте текущим слой <span className="text-rose-300 font-mono">График_t</span>. Введите команду <strong className="text-white font-mono">ПОЛИЛИНИЯ</strong> (<span className="font-mono">PLINE</span>) → <strong className="text-white">Enter</strong>. Нажмите кнопку <strong>«Копировать»</strong> для кривой t выше{onExportExcel ? <> (или скопируйте диапазон координат из листа <span className="font-mono text-emerald-300">AutoCAD_Графики</span> в Excel)</> : null}, кликните <strong>внутрь поля командной строки</strong> внизу AutoCAD, нажмите <strong className="text-white font-mono">Ctrl+V</strong>, затем <strong className="text-white">Enter</strong> / <strong className="text-white">Esc</strong>. Повторите для слоев <span className="text-sky-300 font-mono">График_E</span> и <span className="text-amber-300 font-mono">График_e</span>.
             </p>
           </div>
 
@@ -740,16 +878,18 @@ export const AutoCadCalculator: React.FC<AutoCadCalculatorProps> = ({
           </div>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-800/50 text-xs text-emerald-200 flex items-start gap-2.5">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-          <div>
-            <span className="font-semibold">Работа напрямую в Excel:</span> тот же самый калькулятор с живыми формулами{' '}
-            <code className="px-1.5 py-0.5 rounded bg-slate-950 text-emerald-300 font-mono text-[11px]">
-              =SUBSTITUTE(ROUND(X,2),&quot;,&quot;,&quot;.&quot;)&amp;&quot;,&quot;&amp;SUBSTITUTE(ROUND((t-t_min)/(t_max-t_min)*H,2),&quot;,&quot;,&quot;.&quot;)
-            </code>{' '}
-            уже встроен в скачиваемую книгу Excel на листе <strong>«AutoCAD_Графики»</strong> — при смене шифра на листе «Ввод_и_Итоги» все координаты для стены, покрытия и перекрытия ПТП пересчитываются автоматически.
+        {onExportExcel && (
+          <div className="p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-800/50 text-xs text-emerald-200 flex items-start gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-semibold">Работа напрямую в Excel (мастер-лицензия):</span> тот же самый калькулятор с живыми формулами{' '}
+              <code className="px-1.5 py-0.5 rounded bg-slate-950 text-emerald-300 font-mono text-[11px]">
+                =SUBSTITUTE(ROUND(X,2),&quot;,&quot;,&quot;.&quot;)&amp;&quot;,&quot;&amp;SUBSTITUTE(ROUND((t-t_min)/(t_max-t_min)*H,2),&quot;,&quot;,&quot;.&quot;)
+              </code>{' '}
+              уже встроен в скачиваемую книгу Excel на листе <strong>«AutoCAD_Графики»</strong> — при смене шифра на листе «Ввод_и_Итоги» все координаты для стены, покрытия и перекрытия ПТП пересчитываются автоматически.
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

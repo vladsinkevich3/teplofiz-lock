@@ -1,8 +1,8 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * Интерактивное руководство пользователя («Инструкция по работе с приложением»)
- * Открывается автоматически при запуске приложения и доступно в любой момент из бокового меню.
+ * Подробное интерактивное руководство пользователя («Инструкция по работе с приложением»).
+ * Открывается при запуске приложения (если не скрыто) и доступно в любой момент из меню.
  */
 
 import React, { useState, useEffect } from 'react';
@@ -17,6 +17,7 @@ import {
   Sliders,
   CheckCircle2,
   Lock,
+  Unlock,
   ArrowRight,
   Droplets,
   HelpCircle,
@@ -29,6 +30,9 @@ import {
   Save,
   HardDrive,
   Download,
+  Crown,
+  Image as ImageIcon,
+  Ruler,
 } from 'lucide-react';
 
 import {
@@ -53,12 +57,13 @@ interface InstructionModalProps {
 
 type GuideSectionId =
   | 'start'
+  | 'after_calc'
   | 'climate'
   | 'sections'
-  | 'projects'
-  | 'autocad'
-  | 'export'
   | 'overrides'
+  | 'autocad'
+  | 'projects'
+  | 'export'
   | 'faq';
 
 interface GuideSection {
@@ -70,14 +75,64 @@ interface GuideSection {
 }
 
 const SECTIONS: GuideSection[] = [
-  { id: 'start', title: 'Быстрый старт за 3 шага', shortTitle: 'Быстрый старт', icon: Sparkles, badge: 'С чего начать' },
-  { id: 'climate', title: 'Параметры климата и микроклимата (Обязательно к проверке)', shortTitle: 'Климат и микроклимат', icon: Thermometer, badge: 'Важно' },
-  { id: 'sections', title: 'Разделы курсовой работы (Стена, Покрытие, ПТП, Окна)', shortTitle: 'Разделы 1–5', icon: Layers },
-  { id: 'projects', title: 'Локальное сохранение работы и база проектов (IndexedDB)', shortTitle: 'Сохранение проектов', icon: FolderOpen, badge: 'IndexedDB' },
-  { id: 'autocad', title: 'Координаты для AutoCAD (ПОЛИЛИНИЯ / PLINE)', shortTitle: 'AutoCAD (графики)', icon: Compass, badge: 'PLINE' },
-  { id: 'export', title: 'Экспорт в Excel (16 листов), Word (OMML) и PDF (ГОСТ)', shortTitle: 'Экспорт и отчеты', icon: FileSpreadsheet, badge: 'Отчеты' },
-  { id: 'overrides', title: 'Редактор «Параметры» (Тонкая настройка всех формул)', shortTitle: 'Параметры', icon: Sliders },
-  { id: 'faq', title: 'Частые вопросы и советы к защите курсовой', shortTitle: 'Вопросы и ответы', icon: HelpCircle },
+  {
+    id: 'start',
+    title: 'Быстрый старт и типы ключей доступа',
+    shortTitle: 'Быстрый старт',
+    icon: Sparkles,
+    badge: 'Старт',
+  },
+  {
+    id: 'after_calc',
+    title: 'Какие параметры можно менять ПОСЛЕ расчёта',
+    shortTitle: 'После расчёта',
+    icon: Unlock,
+    badge: 'Важно',
+  },
+  {
+    id: 'climate',
+    title: 'Климат, микроклимат и условия эксплуатации А/Б',
+    shortTitle: 'Климат и А/Б',
+    icon: Thermometer,
+  },
+  {
+    id: 'sections',
+    title: 'Разделы курсовой работы (1–5 по порядку отчёта)',
+    shortTitle: 'Разделы 1–5',
+    icon: Layers,
+  },
+  {
+    id: 'overrides',
+    title: 'Как изменить ЛЮБОЙ параметр расчёта (полный справочник)',
+    shortTitle: 'Все параметры',
+    icon: Sliders,
+    badge: 'Подробно',
+  },
+  {
+    id: 'autocad',
+    title: 'Чертежи, галерея и экспорт .DWG для AutoCAD 2024',
+    shortTitle: 'AutoCAD .DWG',
+    icon: Compass,
+    badge: 'DWG 2024',
+  },
+  {
+    id: 'projects',
+    title: 'Сохранение проектов, подвал и база IndexedDB',
+    shortTitle: 'База проектов',
+    icon: FolderOpen,
+  },
+  {
+    id: 'export',
+    title: 'Экспорт отчётов: Word, PDF, рисунки, DWG и Excel',
+    shortTitle: 'Экспорт и отчёты',
+    icon: FileText,
+  },
+  {
+    id: 'faq',
+    title: 'Частые вопросы, защита и контакты автора',
+    shortTitle: 'Вопросы и автор',
+    icon: HelpCircle,
+  },
 ];
 
 export const InstructionModal: React.FC<InstructionModalProps> = ({
@@ -95,6 +150,7 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
       contentRef.current.scrollTo({ top: 0, behavior: 'smooth' });
     }
   }, [activeSection]);
+
   const [dontShowAgain, setDontShowAgain] = useState<boolean>(() => {
     try {
       return localStorage.getItem('hide_instructions_on_startup') === 'true';
@@ -103,7 +159,6 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
     }
   });
 
-  // Закрытие по клавише Esc
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -118,7 +173,6 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
     };
   }, [isOpen, onClose]);
 
-  // Сохранение предпочтения "не показывать при запуске"
   const handleToggleDontShow = (checked: boolean) => {
     setDontShowAgain(checked);
     try {
@@ -128,129 +182,90 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
         localStorage.removeItem('hide_instructions_on_startup');
       }
     } catch {
-      // Игнорируем ошибки доступа к storage
+      // ignore storage errors
     }
-  };
-
-  // Порядок разделов для кнопок "Далее"
-  const sectionOrder: GuideSectionId[] = ['start', 'climate', 'sections', 'projects', 'autocad', 'export', 'overrides', 'faq'];
-  
-  const goToNextSection = () => {
-    const currentIndex = sectionOrder.indexOf(activeSection);
-    if (currentIndex >= 0 && currentIndex < sectionOrder.length - 1) {
-      setActiveSection(sectionOrder[currentIndex + 1]);
-    }
-  };
-
-  const NextButton: React.FC = () => {
-    const currentIndex = sectionOrder.indexOf(activeSection);
-    if (currentIndex >= sectionOrder.length - 1) return null;
-    const nextId = sectionOrder[currentIndex + 1];
-    const nextSec = SECTIONS.find((s) => s.id === nextId);
-    if (!nextSec) return null;
-
-    return (
-      <div className="pt-6 pb-2 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-3 mt-8">
-        <span className="text-xs text-slate-400">
-          Следующий раздел: <b className="text-slate-200">{nextSec.title}</b>
-        </span>
-        <button
-          type="button"
-          onClick={goToNextSection}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-md transition cursor-pointer"
-        >
-          <span>Далее</span>
-          <ArrowRight className="w-4 h-4" />
-        </button>
-      </div>
-    );
   };
 
   if (!isOpen) return null;
 
+  const currentIndex = SECTIONS.findIndex((s) => s.id === activeSection);
+  const currentMeta = SECTIONS[currentIndex] ?? SECTIONS[0];
+  const prevSection = currentIndex > 0 ? SECTIONS[currentIndex - 1] : null;
+  const nextSection = currentIndex < SECTIONS.length - 1 ? SECTIONS[currentIndex + 1] : null;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 md:p-6"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="instruction-modal-title"
       data-testid="instruction-modal"
+      className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 print:hidden"
+      onClick={onClose}
     >
-      {/* Затемнение фона с эффектом размытия */}
       <div
-        className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm transition-opacity"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-
-      {/* Окно инструкции */}
-      <div className="relative z-10 w-full max-w-5xl h-[92vh] max-h-[880px] bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden text-slate-100">
-        {/* Верхняя шапка */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-slate-950/70">
-          <div className="flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20 shrink-0">
-              <BookOpen className="w-5 h-5" />
+        className="w-full max-w-6xl max-h-[94vh] bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Шапка */}
+        <header className="px-4 sm:px-6 py-4 bg-gradient-to-r from-blue-950/80 via-slate-900 to-cyan-950/60 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center shrink-0">
+              <BookOpen className="w-5 h-5 text-blue-400" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 id="instruction-modal-title" className="text-base sm:text-lg font-bold text-white tracking-tight">
-                  Руководство пользователя
-                </h2>
-                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800/60">
-                  СП 2.04.01-2020 / СН 2.04.02-2020
-                </span>
-              </div>
-              <p className="text-xs text-slate-400">
-                Полное руководство по теплофизическому расчету, сохранению проектов, проверке нормативов и выгрузке отчетов
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-bold text-white truncate">
+                Полное руководство пользователя «Теплофизика-Калькулятор»
+              </h2>
+              <p className="text-[11px] sm:text-xs text-slate-300 truncate">
+                СП 2.04.01-2020 · СН 2.04.02-2020 · Методика А. С. Шибеко (БНТУ) · AutoCAD 2024 (.dwg)
               </p>
             </div>
           </div>
+          <button
+            type="button"
+            data-testid="instruction-modal-close"
+            onClick={onClose}
+            className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 border border-transparent hover:border-slate-700 transition cursor-pointer shrink-0"
+            aria-label="Закрыть инструкцию"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </header>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              data-testid="instruction-modal-close"
-              aria-label="Закрыть инструкцию"
-              className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Тело модального окна: левое меню разделов + правая рабочая область */}
+        {/* Тело: левое меню + прокручиваемый контент */}
         <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
-          {/* Левое навигационное меню */}
-          <aside className="w-full md:w-64 border-b md:border-b-0 md:border-r border-slate-800 bg-slate-950/50 p-3 flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto shrink-0 scrollbar-none">
-            <div className="hidden md:block px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Содержание
-            </div>
+          {/* Боковая навигация */}
+          <nav className="md:w-64 shrink-0 bg-slate-950/70 border-b md:border-b-0 md:border-r border-slate-800 p-2.5 overflow-x-auto md:overflow-y-auto flex md:flex-col gap-1.5">
             {SECTIONS.map((sec) => {
               const Icon = sec.icon;
-              const isActive = activeSection === sec.id;
+              const isActive = sec.id === activeSection;
               return (
                 <button
                   key={sec.id}
                   type="button"
-                  onClick={() => setActiveSection(sec.id)}
                   data-testid={`instruction-nav-${sec.id}`}
-                  className={`flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition cursor-pointer shrink-0 md:w-full text-left ${
+                  onClick={() => setActiveSection(sec.id)}
+                  className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left text-xs font-medium transition cursor-pointer shrink-0 md:shrink md:w-full border ${
                     isActive
-                      ? 'bg-blue-600 text-white shadow-md'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                      ? 'bg-blue-600/20 text-white border-blue-500/60 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900 border-transparent'
                   }`}
                 >
-                  <span className="flex items-center gap-2 truncate">
-                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-blue-400'}`} />
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-blue-400' : 'text-slate-500'
+                      }`}
+                    />
                     <span className="truncate">{sec.shortTitle}</span>
                   </span>
                   {sec.badge && (
                     <span
-                      className={`hidden lg:inline-block text-[10px] px-1.5 py-0.5 rounded font-mono ${
-                        isActive
-                          ? 'bg-blue-800/80 text-blue-100'
-                          : 'bg-slate-800 text-slate-400 border border-slate-700'
+                      className={`hidden md:inline-block px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide shrink-0 ${
+                        sec.id === 'after_calc'
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                          : sec.id === 'autocad'
+                            ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                            : isActive
+                              ? 'bg-blue-500/30 text-blue-200'
+                              : 'bg-slate-800 text-slate-400'
                       }`}
                     >
                       {sec.badge}
@@ -259,807 +274,960 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
                 </button>
               );
             })}
+          </nav>
 
-            <div className="hidden md:block mt-auto pt-3 border-t border-slate-800/80 px-2 space-y-2">
-              <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 text-[11px] text-slate-400 space-y-1">
-                <div className="flex items-center gap-1.5 text-slate-300 font-semibold">
-                  <BookOpen className="w-3.5 h-3.5 text-blue-400" />
-                  <span>Всегда в Меню:</span>
-                </div>
-                <div className="text-[10px] text-slate-300">
-                  Инструкция доступна в любой момент в боковом Меню.
-                </div>
-              </div>
+          {/* Правая область контента */}
+          <main
+            ref={contentRef}
+            className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 text-xs sm:text-[13px] text-slate-300 leading-relaxed"
+          >
+            <div className="border-b border-slate-800 pb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                {React.createElement(currentMeta.icon, { className: 'w-5 h-5 text-cyan-400 shrink-0' })}
+                <span>{currentMeta.title}</span>
+              </h3>
+              <span className="text-[11px] font-mono text-slate-500">
+                Раздел {currentIndex + 1} из {SECTIONS.length}
+              </span>
             </div>
-          </aside>
 
-          {/* Правая часть: контент выбранного раздела */}
-          <main ref={contentRef} className="flex-1 overflow-y-auto p-5 sm:p-7 space-y-6 text-sm leading-relaxed">
-            {/* РАЗДЕЛ 1: Быстрый старт */}
+            {/* ================= 1. БЫСТРЫЙ СТАРТ ================= */}
             {activeSection === 'start' && (
               <div className="space-y-6" data-testid="instruction-content-start">
-                <div>
-                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                    <Sparkles className="w-5 h-5 text-amber-400" />
-                    <span>Быстрый старт: Расчет курсовой работы за 3 шага</span>
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Программный комплекс автоматизирует 100% вычислений курсовой работы по строительной теплофизике кафедры «Строительная физика» БНТУ по действующим нормам СП 2.04.01-2020 и СН 2.04.02-2020.
-                  </p>
-                </div>
+                <p className="text-slate-300">
+                  Приложение полностью автоматизирует курсовой проект по строительной теплофизике
+                  (БНТУ, методическое пособие А. С. Шибеко,{' '}
+                  <strong className="text-white">СП 2.04.01-2020</strong> и{' '}
+                  <strong className="text-white">СН 2.04.02-2020</strong>): от расшифровки шифра и
+                  расчёта теплового баланса подвала до готовой пояснительной записки Word (.docx),
+                  векторных чертежей и файлов <strong className="text-cyan-300">.dwg для AutoCAD 2024</strong>.
+                </p>
 
-                {/* ВАЖНОЕ ПРЕДУПРЕЖДЕНИЕ ПЕРЕД НАЖАТИЕМ «РАССЧИТАТЬ» */}
+                {/* Важное предупреждение перед нажатием «Рассчитать» */}
                 <div
                   data-testid="instruction-precalc-warning"
-                  className="bg-amber-950/50 border-2 border-amber-500/70 rounded-xl p-4 space-y-1.5 shadow-lg"
+                  className="p-4 rounded-xl bg-amber-950/40 border border-amber-500/50 space-y-2"
                 >
-                  <div className="flex items-center gap-2 text-amber-300 font-bold text-sm uppercase tracking-wide">
-                    <AlertCircle className="w-5 h-5 text-amber-400 shrink-0" />
-                    <span>ВНИМАНИЕ! Перед нажатием «Рассчитать» ВНИМАТЕЛЬНО проверьте все параметры</span>
+                  <div className="flex items-center gap-2 text-amber-300 font-bold text-sm">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>Проверьте данные ПЕРЕД нажатием кнопки «Рассчитать»!</span>
                   </div>
-                  <p className="text-xs text-amber-100/95 leading-relaxed">
-                    Перед тем как нажать кнопку <b>«Рассчитать»</b>, обязательно и <b>ВНИМАТЕЛЬНО сверьте с вашим заданием ВСЕ исходные параметры</b>:
-                    тип здания, город, этажность, шифры конструкций (стена, покрытие, ПТП, утеплитель, окно),
-                    <b> параметры климата и микроклимата</b> (t<sub>х.5</sub>, t<sub>х.с</sub>, t<sub>н.от</sub>, z<sub>от</sub>, φ<sub>н.от</sub>, v<sub>ср</sub>, t<sub>в</sub>, φ<sub>в</sub>, условия эксплуатации А/Б),
-                    а в разделе «Подвал» — размеры плана, отметки углов цоколя h₁…h₄, активные стены и характеристики инженерных сетей.
-                  </p>
-                  <p className="text-[11px] text-amber-200/85 leading-relaxed">
-                    После нажатия <b>«Рассчитать»</b> шифр и геометрия подвала фиксируются за вашим ключом.
-                    Для корректировки останутся открыты: толщина утеплителя, <b>пароизоляция</b> (её можно менять сколько угодно раз; при выявлении конденсации введите её вручную — предпочтительно задать <b>свою пароизоляцию</b>), длины контуров и подача/обратка сетей подвала, а также параметры воздухопроницаемости окон.
-                  </p>
-                  <div className="pt-1.5 mt-1 border-t border-amber-500/30 flex flex-wrap items-center gap-2 text-[11px] text-amber-100">
-                    <span>
-                      Если вы допустили <b>ошибку при вводе параметров</b> после нажатия «Рассчитать», обратитесь к администратору ({contact.fullName}):
-                    </span>
-                    <a
-                      href={telegramUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border border-sky-400/40 font-mono transition"
-                    >
-                      <span>Telegram: {contact.telegram}</span>
-                    </a>
+                  <p className="text-amber-100/90 text-xs">
+                    По обычным ключам (<strong className="text-white">«Шифр»</strong> и{' '}
+                    <strong className="text-white">«Подвал»</strong>) вы можете свободно подбирать
+                    данные в черновике сколько угодно раз. После нажатия{' '}
+                    <strong className="text-white">«Рассчитать»</strong> сам шифр и базовая
+                    геометрия подвала фиксируются за вашим ключом. При этом{' '}
+                    <strong className="text-emerald-300">
+                      условия эксплуатации (А/Б), толщины утеплителя, пароизоляция, плитка в бассейне,
+                      коэффициенты α, слои, длины труб и данные студента остаются открытыми для
+                      редактирования!
+                    </strong>{' '}
+                    Полный список см. во вкладке{' '}
                     <button
                       type="button"
-                      onClick={() => setActiveSection('faq')}
-                      className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 underline underline-offset-2 font-medium cursor-pointer"
+                      onClick={() => setActiveSection('after_calc')}
+                      className="text-cyan-300 underline hover:text-cyan-200 cursor-pointer font-semibold"
                     >
-                      <span>Контакты в «Вопросы и ответы»</span>
+                      «После расчёта»
                     </button>
-                  </div>
+                    .
+                  </p>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  {/* Шаг 1 */}
-                  <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-2 flex flex-col justify-between">
-                    <div className="space-y-2">
-                      <div className="w-7 h-7 rounded-lg bg-blue-600/30 text-blue-400 font-bold flex items-center justify-center text-xs border border-blue-500/40">
-                        1
-                      </div>
-                      <h4 className="font-bold text-white text-sm">Введите шифр или выберите пример</h4>
-                      <p className="text-xs text-slate-400">
-                        На вкладке «1. Исходные и шифр» введите шифр задания (например,{' '}
-                        <code className="text-sky-300 bg-slate-900 px-1 py-0.5 rounded font-mono">
-                          Жилое – Г27 – 12 – С11 – П3 – ПТП10 – У11 – О5
-                        </code>
-                        ) или выберите один из готовых типовых вариантов из выпадающего списка.
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Шаг 2 */}
-                  <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-2 flex flex-col justify-between">
-                    <div className="space-y-2">
-                      <div className="w-7 h-7 rounded-lg bg-emerald-600/30 text-emerald-400 font-bold flex items-center justify-center text-xs border border-emerald-500/40">
-                        2
-                      </div>
-                      <h4 className="font-bold text-white text-sm">Проверьте климат и разделы</h4>
-                      <p className="text-xs text-slate-400">
-                        Обязательно убедитесь в правильности параметров климата (город, температура зимы) и микроклимата (tв, φв). Проверьте вкладки: Наружная стена, График Фокина, Покрытие, Подполье (ПТП), Окна.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveSection('climate')}
-                      className="inline-flex items-center gap-1.5 text-xs text-emerald-400 hover:text-emerald-300 font-medium pt-2 cursor-pointer"
-                    >
-                      <span>Перейти к разделу «Климат и микроклимат»</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  {/* Шаг 3 */}
-                  <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-2 flex flex-col justify-between">
-                    <div className="space-y-2">
-                      <div className="w-7 h-7 rounded-lg bg-indigo-600/30 text-indigo-400 font-bold flex items-center justify-center text-xs border border-indigo-500/40">
-                        3
-                      </div>
-                      <h4 className="font-bold text-white text-sm">Сохраните и выгрузите отчеты</h4>
-                      <p className="text-xs text-slate-400">
-                        Сохраните проект локально в браузере (IndexedDB), скачайте расчетную книгу Excel (.xlsx), пояснительную записку Word (.docx) с формулами OMML или скопируйте полилинии для AutoCAD.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveSection('export')}
-                      className="inline-flex items-center gap-1.5 text-xs text-indigo-400 hover:text-indigo-300 font-medium pt-2 cursor-pointer"
-                    >
-                      <span>Перейти к разделу «Экспорт и отчеты»</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Расшифровка структуры шифра */}
-                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-2">
-                  <h4 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                    <BookOpen className="w-4 h-4 text-sky-400" />
-                    <span>Структура шифра курсового задания БНТУ:</span>
+                {/* Типы ключей доступа */}
+                <div className="space-y-2.5">
+                  <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-blue-400" />
+                    <span>Типы лицензий и режимы работы</span>
                   </h4>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                      <span className="text-slate-400 block text-[11px]">1. Назначение:</span>
-                      <b className="text-sky-300">Жилое</b> (9 типов зданий)
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                    <div className="p-3.5 rounded-xl bg-slate-950/70 border border-blue-800/50 space-y-1.5">
+                      <div className="font-bold text-blue-300">1. Ключ «Шифр»</div>
+                      <p className="text-slate-400">
+                        Открывает ввод собственного шифра задания, расчёт разделов{' '}
+                        <strong className="text-slate-200">1–4</strong> (Исходные данные, Стена,
+                        Покрытие, Окна), редактор «Параметры», графики и экспорт{' '}
+                        <strong className="text-cyan-300">.dwg</strong>. После нажатия «Рассчитать»
+                        фиксирует шифр (рабочие параметры остаются открытыми).
+                      </p>
                     </div>
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                      <span className="text-slate-400 block text-[11px]">2. Город:</span>
-                      <b className="text-sky-300">Г27</b> (Гродно, 31 город)
+                    <div className="p-3.5 rounded-xl bg-slate-950/70 border border-teal-800/50 space-y-1.5">
+                      <div className="font-bold text-teal-300">2. Ключ «Подвал»</div>
+                      <p className="text-slate-400">
+                        Открывает раздел <strong className="text-slate-200">5 (Подвал / ПТП)</strong>:
+                        приведённый план <span className="font-mono">L×B</span>, отметки{' '}
+                        <span className="font-mono">h₁…h₄</span>, 4 зоны пола, трубы и баланс{' '}
+                        <span className="font-mono">tп</span>. Вместе с ключом «Шифр» автоматически
+                        открывает <strong className="text-indigo-300">Word (.docx) без пароля</strong>.
+                      </p>
                     </div>
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                      <span className="text-slate-400 block text-[11px]">3. Этажность:</span>
-                      <b className="text-sky-300">12 этажей</b> (высота здания H)
-                    </div>
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                      <span className="text-slate-400 block text-[11px]">4. Наружная стена:</span>
-                      <b className="text-sky-300">С11</b> (С1..С16)
-                    </div>
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                      <span className="text-slate-400 block text-[11px]">5. Покрытие:</span>
-                      <b className="text-sky-300">П3</b> (П1..П16)
-                    </div>
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                      <span className="text-slate-400 block text-[11px]">6. Подполье:</span>
-                      <b className="text-sky-300">ПТП10</b> (ПТП1..ПТП16)
-                    </div>
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                      <span className="text-slate-400 block text-[11px]">7. Утеплитель:</span>
-                      <b className="text-sky-300">У11</b> (У1..У16)
-                    </div>
-                    <div className="bg-slate-900 p-2 rounded border border-slate-800">
-                      <span className="text-slate-400 block text-[11px]">8. Окно:</span>
-                      <b className="text-sky-300">О5</b> (О1..О10)
+                    <div className="p-3.5 rounded-xl bg-amber-950/25 border border-amber-500/50 space-y-1.5">
+                      <div className="font-bold text-amber-300 flex items-center gap-1.5">
+                        <Crown className="w-3.5 h-3.5" />
+                        <span>3. Мастер-лицензия</span>
+                      </div>
+                      <p className="text-amber-100/80">
+                        <strong className="text-white">Никаких ограничений:</strong> многократное
+                        изменение шифра и подвала без фиксации, мгновенный Word (.docx) без пароля и{' '}
+                        <strong className="text-emerald-300">эксклюзивный экспорт в Excel (.xlsx, 16 листов)</strong>.
+                      </p>
                     </div>
                   </div>
                 </div>
 
-                <div className="bg-blue-950/40 border border-blue-800/60 rounded-xl p-4 space-y-2">
-                  <h4 className="text-xs font-semibold text-blue-300 uppercase tracking-wider flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-blue-400" />
-                    <span>Мгновенный динамический перерасчет всей модели</span>
+                {/* Расшифровка шифра */}
+                <div className="space-y-2.5">
+                  <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                    <Building2 className="w-4 h-4 text-cyan-400" />
+                    <span>Формат шифра задания (8 компонентов)</span>
                   </h4>
-                  <p className="text-xs text-slate-300">
-                    При изменении любого параметра (шифра, города, толщины слоя, характеристик материалов, типа утеплителя, геометрии подвала или окон) программа мгновенно пересчитывает все связанные теплотехнические уравнения, сопротивления R, тепловой баланс, координаты для AutoCAD и структуру таблиц для выгрузки в Excel и Word без перезагрузки страницы.
-                  </p>
-                </div>
-
-                <NextButton />
-              </div>
-            )}
-
-            {/* РАЗДЕЛ 2: Проверка параметров климата и микроклимата (ОБЯЗАТЕЛЬНО) */}
-            {activeSection === 'climate' && (
-              <div className="space-y-6" data-testid="instruction-content-climate">
-                <div>
-                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                    <Thermometer className="w-5 h-5 text-rose-400" />
-                    <span>Проверка параметров климата и микроклимата (Обязательно)</span>
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Исходные параметры климата и микроклимата являются базой для всех теплотехнических расчетов. Проверьте их в первую очередь!
-                  </p>
-                </div>
-
-                {/* Важность проверки */}
-                <div className="bg-amber-950/30 border border-amber-600/50 rounded-xl p-4 space-y-2 text-xs text-amber-200">
-                  <div className="flex items-center gap-2 font-bold text-amber-300 text-sm">
-                    <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>Почему это критически важно?</span>
+                  <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 font-mono text-xs text-cyan-300 overflow-x-auto">
+                    Пример: ЖЗ – Г1 – 5 – С2 – П13 – ПТП7 – У4 – О28
                   </div>
-                  <p>
-                    От наружной температуры <b>t_н</b> и параметров отопительного периода напрямую зависят градусо-сутки <b>D_d</b>, требуемое сопротивление стен <b>R_тр</b> и санитарно-гигиенический минимум <b>R_мин</b>. От температуры помещения <b>t_в</b> и влажности <b>φ_в</b> зависят условия эксплуатации (<b>А</b> или <b>Б</b>), упругость водяного пара <b>E_в</b> и расчетная теплопроводность всех утеплителей (<b>λ_А</b> или <b>λ_Б</b>). Ошибка в исходных климатических данных приведет к неверному подбору толщины утеплителя.
-                  </p>
-                </div>
-
-                {/* 1. Параметры наружного климата */}
-                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
-                  <div className="flex items-center gap-2 text-white font-bold text-sm border-b border-slate-800 pb-2">
-                    <MapPin className="w-4 h-4 text-sky-400" />
-                    <span>1. Климатические характеристики района строительства (СП 2.04.01-2020)</span>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                    <div className="bg-slate-900/80 p-3 rounded-lg border border-slate-800 space-y-1">
-                      <div className="text-slate-400 font-semibold">Город строительства:</div>
-                      <p className="text-slate-300">
-                        Выбирается по шифру задания (например, Гродно, Минск, Брест, Витебск, Гомель, Могилев и др. — всего 31 город Беларуси).
-                      </p>
-                    </div>
-                    <div className="bg-slate-900/80 p-3 rounded-lg border border-slate-800 space-y-1">
-                      <div className="text-slate-400 font-semibold">Расчетная зимняя температура t_н (°C):</div>
-                      <p className="text-slate-300">
-                        Определяется по Таблице 6.3 СП 2.04.01-2020 в зависимости от тепловой инерции ограждения D (с обеспеченностью 0,92 для D &gt; 7; 0,94 для 4 &lt; D ≤ 7; 0,98 для 1,5 &lt; D ≤ 4).
-                      </p>
-                    </div>
-                    <div className="bg-slate-900/80 p-3 rounded-lg border border-slate-800 space-y-1">
-                      <div className="text-slate-400 font-semibold">Отопительный период (t_от и z_от):</div>
-                      <p className="text-slate-300">
-                        Средняя температура периода со среднесуточной температурой воздуха ≤ 8 °C (t_от) и его продолжительность в сутках (z_от).
-                      </p>
-                    </div>
-                    <div className="bg-slate-900/80 p-3 rounded-lg border border-slate-800 space-y-1">
-                      <div className="text-slate-400 font-semibold">Градусо-сутки отопительного периода D_d:</div>
-                      <p className="text-slate-300">
-                        Вычисляются по формуле: <code className="text-cyan-300 font-mono">D_d = (t_в − t_от) · z_от</code> (°C·сут). Служат основой нормирования R_тр по СН 2.04.02-2020.
-                      </p>
-                    </div>
+                  <div className="overflow-x-auto rounded-xl border border-slate-800">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-950 text-slate-400 border-b border-slate-800">
+                          <th className="py-2 px-3">Код</th>
+                          <th className="py-2 px-3">Значение</th>
+                          <th className="py-2 px-3">Допустимые варианты</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70">
+                        <tr>
+                          <td className="py-1.5 px-3 font-mono text-white font-semibold">ЖЗ / ПЗ / Бассейн</td>
+                          <td className="py-1.5 px-3">Тип здания (микроклимат и Rнорм)</td>
+                          <td className="py-1.5 px-3 text-slate-400">Жилое, Детсад, Школа, Больница, Офис, Магазин, Спортзал, Бассейн, Производств. и др.</td>
+                        </tr>
+                        <tr>
+                          <td className="py-1.5 px-3 font-mono text-white font-semibold">Г1…Г10</td>
+                          <td className="py-1.5 px-3">Город строительства (климат РБ)</td>
+                          <td className="py-1.5 px-3 text-slate-400">Все города и метеостанции по СН 2.04.02-2020 (с поиском по названию)</td>
+                        </tr>
+                        <tr>
+                          <td className="py-1.5 px-3 font-mono text-white font-semibold">5</td>
+                          <td className="py-1.5 px-3">Число этажей здания N</td>
+                          <td className="py-1.5 px-3 text-slate-400">Любое целое (влияет на высоту H и воздухопроницаемость окон)</td>
+                        </tr>
+                        <tr>
+                          <td className="py-1.5 px-3 font-mono text-white font-semibold">С1…С30</td>
+                          <td className="py-1.5 px-3">Конструкция наружной стены</td>
+                          <td className="py-1.5 px-3 text-slate-400">30 типовых схем по рис. 1.1 Шибеко</td>
+                        </tr>
+                        <tr>
+                          <td className="py-1.5 px-3 font-mono text-white font-semibold">П1…П30</td>
+                          <td className="py-1.5 px-3">Покрытие / чердачное перекрытие</td>
+                          <td className="py-1.5 px-3 text-slate-400">30 вариантов (вкл. многопустотные ж/б плиты)</td>
+                        </tr>
+                        <tr>
+                          <td className="py-1.5 px-3 font-mono text-white font-semibold">ПТП1…ПТП20</td>
+                          <td className="py-1.5 px-3">Перекрытие над техподпольем</td>
+                          <td className="py-1.5 px-3 text-slate-400">20 вариантов (для бассейна линолеум заменяется на плитку 12 мм)</td>
+                        </tr>
+                        <tr>
+                          <td className="py-1.5 px-3 font-mono text-white font-semibold">У1…У16</td>
+                          <td className="py-1.5 px-3">Марка основного утеплителя</td>
+                          <td className="py-1.5 px-3 text-slate-400">Минвата, ППС, ЭППС, ППУ и др. (с λА, λБ, μ)</td>
+                        </tr>
+                        <tr>
+                          <td className="py-1.5 px-3 font-mono text-white font-semibold">О1…О44</td>
+                          <td className="py-1.5 px-3">Оконный блок</td>
+                          <td className="py-1.5 px-3 text-slate-400">44 типовых блока (Вариант I — 2 створки, Вариант II — глухая + створка)</td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </div>
                 </div>
 
-                {/* 2. Параметры внутреннего микроклимата */}
-                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
-                  <div className="flex items-center gap-2 text-white font-bold text-sm border-b border-slate-800 pb-2">
-                    <Building2 className="w-4 h-4 text-emerald-400" />
-                    <span>2. Параметры внутреннего микроклимата (СП 2.04.01-2020)</span>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                    <div className="bg-slate-900/80 p-3 rounded-lg border border-slate-800 space-y-1">
-                      <div className="text-slate-400 font-semibold">Назначение здания:</div>
-                      <p className="text-slate-300">
-                        В программе заложены все 9 категорий (жилые здания, больницы, школы, детские сады, гостиницы, административные, склады, производственные).
-                      </p>
-                    </div>
-                    <div className="bg-slate-900/80 p-3 rounded-lg border border-slate-800 space-y-1">
-                      <div className="text-slate-400 font-semibold">Температура внутреннего воздуха t_в:</div>
-                      <p className="text-slate-300">
-                        Для жилых зданий нормативная t_в = +20 °C (для угловых комнат +22 °C; для школ +18..+21 °C; для больниц +20..+25 °C).
-                      </p>
-                    </div>
-                    <div className="bg-slate-900/80 p-3 rounded-lg border border-slate-800 space-y-1">
-                      <div className="text-slate-400 font-semibold">Относительная влажность φ_в (%):</div>
-                      <p className="text-slate-300">
-                        Нормативная влажность жилых комнат φ_в = 55% (влажностный режим помещения — нормальный).
-                      </p>
-                    </div>
-                    <div className="bg-slate-900/80 p-3 rounded-lg border border-slate-800 space-y-1">
-                      <div className="text-slate-400 font-semibold">Условия эксплуатации ограждений (А или Б):</div>
-                      <p className="text-slate-300">
-                        Для Беларуси (зона влажности нормальная) при сухом и нормальном микроклимате принимаются условия <b>А</b>. При влажном и мокром — условия <b>Б</b>.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 3. Пошаговая инструкция: как проверить и как изменить */}
-                <div className="bg-blue-950/40 border border-blue-800/60 rounded-xl p-4 space-y-3">
-                  <div className="flex items-center gap-2 text-blue-300 font-bold text-sm">
-                    <Sliders className="w-4 h-4 text-blue-400" />
-                    <span>3. Как проверить и изменить параметры климата и микроклимата в приложении:</span>
-                  </div>
-                  <ol className="list-decimal list-inside space-y-2 text-xs text-slate-300 leading-normal">
-                    <li>
-                      <b className="text-white">Проверка на вкладке «1. Исходные и шифр»:</b> откройте вкладку 1 в главном окне программы и взгляните на карточки «Климатические характеристики» и «Параметры микроклимата». Убедитесь, что выбран правильный город и назначение здания.
-                    </li>
-                    <li>
-                      <b className="text-white">Смена города:</b> в карточке города воспользуйтесь поисковой строкой или выберите населенный пункт из списка — климатические данные (t_н, t_от, z_от, ветер) обновятся автоматически.
-                    </li>
-                    <li>
-                      <b className="text-white">Точная ручная настройка через кнопку «Параметры»:</b> нажмите кнопку <b className="text-indigo-300">«Параметры»</b> в верхней шапке приложения. В открывшемся окне:
-                      <ul className="list-disc list-inside pl-4 pt-1 space-y-1 text-slate-300">
-                        <li>
-                          В блоке «Микроклимат помещения»: измените температуру t_в (например, на 21 °C), относительную влажность φ_в или зафиксируйте условия эксплуатации (А / Б).
-                        </li>
-                        <li>
-                          В блоке «Климатические параметры»: выберите обеспеченность зимней температуры t_н (0,92, 0,94, 0,98 или абсолютный минимум) либо введите конкретную температуру t_н вручную в градусах Цельсия.
-                        </li>
-                        <li>
-                          В блоке «Нормативные требования»: можно задать собственные нормативные коэффициенты или перепады температуры Δt_н.
-                        </li>
-                      </ul>
-                    </li>
-                    <li>
-                      <b className="text-white">Мгновенный результат:</b> после изменения в окне «Параметры» закройте его — все результаты (стены, график Фокина, покрытие, подполье, окна) пересчитаются автоматически с учетом новых значений.
-                    </li>
-                  </ol>
-
-                  <div className="pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setActiveSection('overrides')}
-                      className="inline-flex items-center gap-1.5 text-xs text-indigo-400 hover:text-indigo-300 font-medium cursor-pointer"
-                    >
-                      <span>Подробнее о тонкой настройке в разделе «Параметры»</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                <NextButton />
-              </div>
-            )}
-
-            {/* РАЗДЕЛ 3: Разделы курсовой работы */}
-            {activeSection === 'sections' && (
-              <div className="space-y-6" data-testid="instruction-content-sections">
-                <div>
-                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                    <Layers className="w-5 h-5 text-sky-400" />
-                    <span>Подробное описание разделов курсовой работы</span>
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Структура методики А. С. Шибеко (БНТУ) и нормативная база СП 2.04.01-2020 / СН 2.04.02-2020
-                  </p>
-                </div>
-
-                <div className="space-y-4">
-                  {/* Раздел 2: Стена */}
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <span className="w-6 h-6 rounded bg-emerald-900/60 text-emerald-300 text-xs font-mono font-bold flex items-center justify-center">2</span>
-                      <h4 className="font-bold text-white text-sm">Теплотехнический расчет наружной стены</h4>
-                    </div>
-                    <p className="text-xs text-slate-300">
-                      Выполняется расчет требуемого сопротивления теплопередаче <b>R_тр</b> (по таблице 7.1 СН 2.04.02-2020 в зависимости от D_d) и санитарно-гигиенического минимума <b>R_мин</b> по перепаду температур Δt_н. Вычисляется требуемая толщина утеплителя δ_ут с округлением в большую сторону до кратного 10 мм. Определяется фактическое сопротивление <b>R0ф</b> с учетом коэффициента теплотехнической однородности <b>r</b>.
-                    </p>
-                  </div>
-
-                  {/* Влажностный режим Фокина */}
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <Droplets className="w-4 h-4 text-cyan-400" />
-                      <h4 className="font-bold text-white text-sm">Влажностный режим ограждающих конструкций (метод В. Ф. Фокина)</h4>
-                    </div>
-                    <p className="text-xs text-slate-300">
-                      Послойный расчет температур в сечении, определение максимальной упругости водяного пара <b>E(t)</b> по Таблице Е.1 (с точной линейной интерполяцией на шаге 0,1 °C) и парциального давления <b>e(x)</b> по сопротивлениям паропроницанию R_п. Строится график Фокина. Если линия e(x) не пересекает кривую E(x), конденсация водяного пара в толще ограждения исключена. Поддерживается расчет для Стены, Покрытия и Перекрытия над техподпольем (ПТП).
-                    </p>
-                  </div>
-
-                  {/* Раздел 3: Покрытие */}
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <span className="w-6 h-6 rounded bg-amber-900/60 text-amber-300 text-xs font-mono font-bold flex items-center justify-center">3</span>
-                      <h4 className="font-bold text-white text-sm">Теплотехнический расчет покрытия</h4>
-                    </div>
-                    <p className="text-xs text-slate-300">
-                      Расчет железобетонного перекрытия (многопустотная плита с эквивалентной толщиной или сплошное ребро), уклонообразующего слоя из керамзитового гравия, пароизоляции, эффективного утеплителя и кровельного гидроизоляционного ковра. Нормативное сопротивление теплопередаче покрытия составляет R_тр ≥ 6,0 м²·°С/Вт.
-                    </p>
-                  </div>
-
-                  {/* Раздел 4: Подполье и ПТП */}
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <span className="w-6 h-6 rounded bg-indigo-900/60 text-indigo-300 text-xs font-mono font-bold flex items-center justify-center">4</span>
-                      <h4 className="font-bold text-white text-sm">Перекрытие над техподпольем (ПТП) и тепловой баланс подвала</h4>
-                    </div>
-                    <p className="text-xs text-slate-300">
-                      Решение полного уравнения стационарного теплового баланса неотапливаемого техподполья (СП 2.04.01-2020 Приложение К.1): приток тепла от трубопроводов отопления и ГВС, теплопотери через пол 1-й и 2-й зон, цокольные стены и естественную вентиляцию. Программа рассчитывает <b>два баланса</b>: первый с нормативным минимумом R_мин.пер (для определения базовой температуры t_п1), второй — с фактическим утеплением перекрытия R0ф (для реальной эксплуатационной температуры t_п2). Доступно ручное изменение R_мин, геометрии (L × B) и воздухообмена.
-                    </p>
-                  </div>
-
-                  {/* Раздел 5: Окна */}
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <span className="w-6 h-6 rounded bg-sky-900/60 text-sky-300 text-xs font-mono font-bold flex items-center justify-center">5</span>
-                      <h4 className="font-bold text-white text-sm">Расчет оконных заполнений и воздухопроницаемости (Шибеко)</h4>
-                    </div>
-                    <p className="text-xs text-slate-300">
-                      Поучастковый расчет приведенного сопротивления окна R_т.ок по зонам коробки, створок и стеклопакета (Таблица 6.2). Определение высоты здания H с учетом высоты цоколя h_цок и чердака. Расчет ветрового давления по СН 2.01.05-2019 с автоподбором типа местности (A, B, C) по городу и аэродинамическим коэффициентом c_н − c_п. Поэтажный расчет разности давлений Δp_i, воздухопроницаемости G_i (Таблица 6.3) и требуемого сопротивления воздухопроницанию R_в^тр (Таблица 6.4).
-                    </p>
-                  </div>
-                </div>
-
-                <NextButton />
-              </div>
-            )}
-
-            {/* РАЗДЕЛ 4: Локальное сохранение работы и база проектов */}
-            {activeSection === 'projects' && (
-              <div className="space-y-6" data-testid="instruction-content-projects">
-                <div>
-                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                    <FolderOpen className="w-5 h-5 text-amber-400" />
-                    <span>Локальное сохранение работы и база проектов (IndexedDB)</span>
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Как сохранять свои варианты расчетов, предотвратить потерю данных и переносить проекты между компьютерами
-                  </p>
-                </div>
-
-                {/* Преимущества локального хранилища */}
-                <div className="bg-gradient-to-r from-amber-950/30 via-slate-900 to-blue-950/30 border border-amber-600/40 rounded-xl p-4 space-y-2 text-xs">
-                  <div className="flex items-center gap-2 font-bold text-amber-300 text-sm">
-                    <HardDrive className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>100% приватность и автономность без интернета</span>
-                  </div>
-                  <p className="text-slate-300">
-                    Все ваши расчеты, введенные параметры и созданные проекты сохраняются прямо во встроенную локальную базу данных вашего браузера — <b>IndexedDB</b>. Данные <b>не передаются на сторонние серверы</b>, не зависят от стабильности интернет-соединения и защищены от стирания при закрытии вкладки или перезагрузке страницы.
-                  </p>
-                </div>
-
-                {/* Что сохраняется в проекте */}
-                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
-                  <h4 className="font-bold text-white text-xs uppercase tracking-wider flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    <span>Что именно сохраняется в вашем проекте:</span>
-                  </h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-300">
-                    <div className="flex items-start gap-2 bg-slate-900 p-2.5 rounded-lg border border-slate-800">
-                      <span className="text-emerald-400 font-bold">•</span>
-                      <span><b>Полный шифр задания:</b> город, тип здания, этажность, коды конструкций и материалов.</span>
-                    </div>
-                    <div className="flex items-start gap-2 bg-slate-900 p-2.5 rounded-lg border border-slate-800">
-                      <span className="text-emerald-400 font-bold">•</span>
-                      <span><b>Все ручные переопределения:</b> индивидуальные толщины слоев, коэффициенты λ и μ.</span>
-                    </div>
-                    <div className="flex items-start gap-2 bg-slate-900 p-2.5 rounded-lg border border-slate-800">
-                      <span className="text-emerald-400 font-bold">•</span>
-                      <span><b>Параметры техподполья:</b> размеры L × B, высота цоколя h_цок, диаметры теплосетей и n_а.</span>
-                    </div>
-                    <div className="flex items-start gap-2 bg-slate-900 p-2.5 rounded-lg border border-slate-800">
-                      <span className="text-emerald-400 font-bold">•</span>
-                      <span><b>Настройки окон:</b> выбранный тип местности (A/B/C) и аэродинамический коэффициент c_н − c_п.</span>
-                    </div>
-                    <div className="flex items-start gap-2 bg-slate-900 p-2.5 rounded-lg border border-slate-800 sm:col-span-2">
-                      <span className="text-emerald-400 font-bold">•</span>
-                      <span><b>Метаданные проекта:</b> имя студента, группа, пользовательские заметки к варианту и точное время сохранения.</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Пошаговая инструкция сохранения и загрузки */}
-                <div className="space-y-3">
-                  <h4 className="font-bold text-white text-sm">Инструкция по работе с проектами в программе:</h4>
-
-                  {/* Способ 1: Быстрое сохранение */}
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-1.5 text-xs">
-                    <div className="flex items-center gap-2 font-semibold text-blue-300">
-                      <Save className="w-4 h-4 text-blue-400" />
-                      <span>1. Быстрое сохранение в 1 клик</span>
-                    </div>
-                    <p className="text-slate-300">
-                      В верхнем правом углу главного окна нажмите кнопку <b className="text-white">«Меню»</b> и выберите пункт <b className="text-blue-300">«Сохранить текущий вариант»</b>. Приложение мгновенно запишет снимок расчета в базу данных и подтвердит сохранение анимацией конфетти и всплывающим уведомлением.
-                    </p>
-                  </div>
-
-                  {/* Способ 2: База проектов */}
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-1.5 text-xs">
-                    <div className="flex items-center gap-2 font-semibold text-amber-300">
-                      <FolderOpen className="w-4 h-4 text-amber-400" />
-                      <span>2. База проектов (Просмотр, переключение и заметки)</span>
-                    </div>
-                    <p className="text-slate-300">
-                      В боковом <b className="text-white">«Меню»</b> выберите <b className="text-amber-300">«База проектов»</b>. В открывшемся окне отображается список всех сохраненных вариантов с удобным поиском. Вы можете:
-                    </p>
-                    <ul className="list-disc list-inside pl-3 space-y-1 text-slate-400">
-                      <li>Загрузить любой ранее сохраненный расчет нажатием кнопки «Загрузить».</li>
-                      <li>Задать осмысленное имя проекту (например, «Вариант 27 — Гродно для Иванова И.И.») и добавить комментарии.</li>
-                      <li>Удалить устаревшие черновики кнопкой с иконкой корзины.</li>
-                    </ul>
-                  </div>
-
-                  {/* Способ 3: Экспорт и импорт базы (JSON) */}
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-1.5 text-xs">
-                    <div className="flex items-center gap-2 font-semibold text-emerald-300">
-                      <Download className="w-4 h-4 text-emerald-400" />
-                      <span>3. Перенос проектов на другой компьютер (Экспорт / Импорт JSON)</span>
-                    </div>
-                    <p className="text-slate-300">
-                      В окне «База проектов» есть кнопки <b className="text-emerald-300">«Экспорт JSON»</b> и <b className="text-sky-300">«Импорт JSON»</b>. Вы можете выгрузить файл резервной копии со всеми вашими проектами на флешку или в облако, а затем на другом компьютере (дома или в университете) импортировать его обратно без потери данных.
-                    </p>
-                  </div>
-                </div>
-
-                <NextButton />
-              </div>
-            )}
-
-            {/* РАЗДЕЛ 5: AutoCAD */}
-            {activeSection === 'autocad' && (
-              <div className="space-y-6" data-testid="instruction-content-autocad">
-                <div>
-                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                    <Compass className="w-5 h-5 text-cyan-400" />
-                    <span>Построение графиков в AutoCAD за 10 секунд (ПОЛИЛИНИЯ)</span>
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Генератор точных координат для построения графиков температур t(x), упругости водяного пара E(x) и парциального давления e(x) в среде AutoCAD
-                  </p>
-                </div>
-
-                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-3">
-                  <h4 className="font-bold text-white text-sm">Пошаговый алгоритм переноса в AutoCAD:</h4>
-                  <ol className="list-decimal list-inside space-y-2 text-xs text-slate-300">
-                    <li>
-                      Откройте вкладку <b className="text-white">«AutoCAD (графики)»</b> в приложении.
-                    </li>
-                    <li>
-                      Выберите целевую конструкцию:{' '}
-                      <b className="text-blue-400">Стена</b>,{' '}
-                      <b className="text-amber-400">Покрытие</b> или{' '}
-                      <b className="text-emerald-400">ПТП (перекрытие над техподпольем)</b>.
-                    </li>
-                    <li>
-                      Выберите подходящий масштабный пресет (например, <code className="text-sky-300 font-mono">500 мм</code> или{' '}
-                      <code className="text-sky-300 font-mono">ПТП 500</code>).
-                    </li>
-                    <li>
-                      Нажмите кнопку <b className="text-sky-400">«Копировать t(x)»</b>,{' '}
-                      <b className="text-rose-400">«Копировать E(x)»</b> или{' '}
-                      <b className="text-blue-400">«Копировать e(x)»</b> — готовый набор координат будет скопирован в буфер обмена.
-                    </li>
-                    <li>
-                      Перейдите в окно AutoCAD, введите в командную строку <code className="text-amber-300 font-mono">ПЛИН</code> (для русской версии) или{' '}
-                      <code className="text-amber-300 font-mono">_PLINE</code> (для английской) и нажмите <kbd className="bg-slate-800 px-1.5 py-0.5 rounded text-white">Enter</kbd>.
-                    </li>
-                    <li>
-                      Вставьте скопированный текст из буфера обмена (<kbd className="bg-slate-800 px-1.5 py-0.5 rounded text-white">Ctrl + V</kbd>) прямо в командную строку и нажмите <kbd className="bg-slate-800 px-1.5 py-0.5 rounded text-white">Enter</kbd>. Полилиния построится мгновенно!
-                    </li>
-                  </ol>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="bg-slate-950/50 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
-                    <div className="text-xs font-semibold text-white">Начало координат (#0,0)</div>
-                    <p className="text-xs text-slate-400">
-                      Точка X=0, Y=0 точно привязана к левому нижнему углу рамки сечения (внутренняя поверхность пола или штукатурки τ_в и нижняя граница шкалы).
-                    </p>
-                  </div>
-                  <div className="bg-slate-950/50 border border-slate-800 rounded-xl p-3.5 space-y-1.5">
-                    <div className="text-xs font-semibold text-white">Живые формулы в Excel</div>
-                    <p className="text-xs text-slate-400">
-                      На листе <b className="text-slate-200">AutoCAD_Графики</b> экспортируемой книги Excel все координаты формируются через динамические формулы SUBSTITUTE(ROUND(...)).
-                    </p>
-                  </div>
-                </div>
-
-                <NextButton />
-              </div>
-            )}
-
-            {/* РАЗДЕЛ 6: Экспорт и отчеты */}
-            {activeSection === 'export' && (
-              <div className="space-y-6" data-testid="instruction-content-export">
-                <div>
-                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                    <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
-                    <span>Экспорт результатов в Excel, Word и PDF</span>
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Программа генерирует полный комплект проектной и расчетной документации с оформлением по стандартам ЕСКД и ГОСТ
-                  </p>
-                </div>
-
-                {/* Безопасность и авторизация */}
-                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-4 space-y-2 text-xs">
-                  <div className="flex items-center gap-2 text-slate-200 font-bold text-sm">
-                    <Lock className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>Персональная защита расчетных файлов</span>
-                  </div>
-                  <p className="text-slate-300">
-                    Экспорт расчетной книги Microsoft Excel (.xlsx) и расчетно-пояснительной записки Microsoft Word (.docx) защищен персональным паролем доступа. Это гарантирует защиту авторства расчетной модели и исключает случайное скачивание посторонними лицами. При нажатии на кнопку экспорта откроется модальное окно авторизации — введите ваш персональный пароль для подтверждения скачивания.
-                  </p>
-                </div>
-
-                <div className="space-y-3">
-                  <h4 className="font-bold text-white text-sm">Доступные форматы экспорта:</h4>
-
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
-                        <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-                        <span>Автономная расчетная книга Excel (.xlsx, 16 листов)</span>
+                {/* 6 шагов работы */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  {[
+                    ['1', 'Введите ключ доступа', 'В меню ☰ → «Управление ключами доступа» активируйте ключ «Шифр», «Подвал» или мастер-лицензию.'],
+                    ['2', 'Задайте шифр и климат', 'На вкладке «1. Шифр» вставьте строку шифра или выберите компоненты из списков, заполните ФИО и группу (изначально поля пустые).'],
+                    ['3', 'Нажмите «Рассчитать»', 'Проверьте климат города и тип здания, затем нажмите «Рассчитать». Программа мгновенно посчитает все конструкции.'],
+                    ['4', 'Подберите δут и ПИ', 'На вкладках «2. Стена», «3. Покрытие» и «5. Подвал» отрегулируйте толщину утеплителя и при необходимости добавьте пароизоляцию.'],
+                    ['5', 'Задайте план подвала', 'На вкладке «5. Подвал» введите L, B, Fпол, Hпод, h₁…h₄, активные наружные стены и инженерные сети → «Рассчитать подвал».'],
+                    ['6', 'Скачайте отчёт и DWG', 'Выгрузите Word (.docx), PDF, отдельные чертежи (вкладка «Графики») и готовый .dwg для AutoCAD 2024 (вкладка «AutoCAD»).'],
+                  ].map(([n, title, desc]) => (
+                    <div key={n} className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+                      <div className="flex items-center gap-2 font-bold text-white">
+                        <span className="w-5 h-5 rounded-full bg-blue-600 text-[11px] flex items-center justify-center shrink-0">
+                          {n}
+                        </span>
+                        <span>{title}</span>
                       </div>
-                      <span className="text-[11px] text-emerald-400 font-mono">100% живые формулы</span>
+                      <p className="text-slate-400">{desc}</p>
                     </div>
-                    <p className="text-xs text-slate-300">
-                      Содержит сводные листы «Ввод_и_Итоги», «В_отчет» (сводные таблицы ГОСТ), «Формулы_расчета», подробные листы по стене, покрытию, подполью (ПТП), окнам, 6 нативных точечных диаграмм на листе «Графики_Шибеко» и таблицы координат для AutoCAD. Книга работает полностью автономно без макросов и сторонних надстроек.
-                    </p>
-                  </div>
-
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-indigo-300">
-                        <FileText className="w-4 h-4 text-indigo-400" />
-                        <span>Расчетно-пояснительная записка Word (.docx)</span>
-                      </div>
-                      <span className="text-[11px] text-indigo-300 font-mono">Формулы OMML</span>
-                    </div>
-                    <p className="text-xs text-slate-300">
-                      Сформирована в соответствии со структурой пояснительных записок БНТУ: титульный лист, исходные данные, пошаговые вычисления с математическими уравнениями Word (OMML), таблицы по структуре «В_отчет» и 6 векторных чертежей конструкций.
-                    </p>
-                  </div>
-
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-blue-300">
-                        <FileText className="w-4 h-4 text-blue-400" />
-                        <span>Академический отчет PDF (ГОСТ 2.105-95)</span>
-                      </div>
-                      <span className="text-[11px] text-blue-300 font-mono">Штампы ЕСКД</span>
-                    </div>
-                    <p className="text-xs text-slate-300">
-                      Полная постраничная верстка по ГОСТ 2.105-95 со штампами по форме 2 и 2а, точной нумерацией листов и чертежами высокого разрешения. Доступна прямая печать из браузера или сохранение многостраничного PDF-файла.
-                    </p>
-                  </div>
+                  ))}
                 </div>
-
-                <NextButton />
               </div>
             )}
 
-            {/* РАЗДЕЛ 7: Ручная настройка («Параметры») */}
-            {activeSection === 'overrides' && (
-              <div className="space-y-6" data-testid="instruction-content-overrides">
-                <div>
-                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                    <Sliders className="w-5 h-5 text-indigo-400" />
-                    <span>Редактор «Параметры» (Тонкая настройка всех формул)</span>
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Возможность гибко скорректировать любой расчетный коэффициент, толщину слоя или нормативное требование
-                  </p>
+            {/* ================= 2. ЧТО МОЖНО МЕНЯТЬ ПОСЛЕ РАСЧЁТА ================= */}
+            {activeSection === 'after_calc' && (
+              <div className="space-y-5" data-testid="instruction-content-after_calc">
+                <p className="text-slate-300">
+                  После нажатия кнопки <strong className="text-white">«Рассчитать»</strong> (и
+                  фиксации ключа) вам <strong className="text-emerald-300">НЕ нужно</strong> просить
+                  сброс ключа, если преподаватель попросил поменять условия эксплуатации, толщину
+                  утеплителя, пароизоляцию, плитку в бассейне, коэффициенты теплоотдачи или длины
+                  труб — все рабочие параметры остаются открытыми и автоматически сохраняются в
+                  облако/ключ.
+                </p>
+
+                {/* Разрешено по ключу Шифр */}
+                <div className="rounded-xl border border-emerald-600/40 bg-emerald-950/20 overflow-hidden">
+                  <div className="px-4 py-2.5 bg-emerald-950/60 border-b border-emerald-700/40 flex items-center gap-2 font-bold text-emerald-300 text-sm">
+                    <Unlock className="w-4 h-4" />
+                    <span>Можно менять ПОСЛЕ расчёта — ключ «Шифр» (разделы 1–4)</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-950/70 text-slate-400 border-b border-slate-800">
+                          <th className="py-2 px-3">Параметр</th>
+                          <th className="py-2 px-3">Где находится в интерфейсе</th>
+                          <th className="py-2 px-3">Что пересчитывается</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70">
+                        <tr className="bg-emerald-950/25">
+                          <td className="py-2 px-3 font-semibold text-emerald-200">
+                            Условия эксплуатации (Авто / А / Б) и ПТП (Авто / А / Б)
+                          </td>
+                          <td className="py-2 px-3">
+                            Вкладка «1. Шифр» (блок влажностного режима и карточка «Условия ПТП») + редактор «Параметры»
+                          </td>
+                          <td className="py-2 px-3 text-slate-300">
+                            Мгновенно переключает <span className="font-mono">λА ↔ λБ</span> для всех материалов, <span className="font-mono">Rт</span>, <span className="font-mono">δут</span>, графики и отчёт
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">ФИО студента и номер группы</td>
+                          <td className="py-2 px-3">Вкладка «1. Шифр» (блок данных студента)</td>
+                          <td className="py-2 px-3 text-slate-300">Титульный лист, штампы ЕСКД, Word, PDF</td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">Толщина утеплителя δут (мм)</td>
+                          <td className="py-2 px-3">Вкладки «2. Стена», «3. Покрытие», «Параметры»</td>
+                          <td className="py-2 px-3 text-slate-300"><span className="font-mono">Rт</span>, <span className="font-mono">tв.п</span>, <span className="font-mono">t(x), E(x), e(x)</span>, чертежи, AutoCAD</td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">Коэффициенты λ и μ утеплителя и слоёв</td>
+                          <td className="py-2 px-3">Редактор «Параметры» (☰ → «Параметры» или кнопка на вкладке)</td>
+                          <td className="py-2 px-3 text-slate-300">Теплопроводность, паропроницаемость, плотность <span className="font-mono">ρ</span>, теплоусвоение <span className="font-mono">s</span></td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">Пароизоляция (добавить / убрать / ручной Rп или μ)</td>
+                          <td className="py-2 px-3">Вкладки «2. Стена», «3. Покрытие» (блок пароизоляции) и «Параметры»</td>
+                          <td className="py-2 px-3 text-slate-300">Влажностный режим, <span className="font-mono">ΣRп</span>, устранение зоны конденсации</td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">Состав слоёв (редактирование, вставка, удаление)</td>
+                          <td className="py-2 px-3">Редактор «Параметры» → вкладки «Стена» / «Покрытие»</td>
+                          <td className="py-2 px-3 text-slate-300">Полный пересчёт таблицы слоёв, разрезов и графиков</td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">Коэффициенты αв, αн, n, Δtн, Rнорм, r (коэф. однородности)</td>
+                          <td className="py-2 px-3">Редактор «Параметры» → «Нормативы и α»</td>
+                          <td className="py-2 px-3 text-slate-300">Все формулы сопротивления теплопередаче и нормируемые пределы</td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">Округление t(x) до 0,1 °C и μвозд прослойки</td>
+                          <td className="py-2 px-3">Редактор «Параметры» → «Влажностный режим»</td>
+                          <td className="py-2 px-3 text-slate-300">Таблицы <span className="font-mono">t, E, e</span>, графики и подписи в Word/DWG</td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">Геометрия пустотной плиты (h, d, шаг b)</td>
+                          <td className="py-2 px-3">Вкладка «3. Покрытие» и «Параметры»</td>
+                          <td className="py-2 px-3 text-slate-300">Квадрат <span className="font-mono">a</span>, ребро <span className="font-mono">b₁</span>, <span className="font-mono">Rпл</span>, Рис. 3.1 и 3.2</td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">Окна (воздухопроницаемость): Hэт, hцок, чердак, местность A/B/C, cн−cп, d</td>
+                          <td className="py-2 px-3">Вкладка «4. Окна» (панель параметров здания) и «Параметры»</td>
+                          <td className="py-2 px-3 text-slate-300"><span className="font-mono">H</span>, <span className="font-mono">H/d</span>, <span className="font-mono">Δpᵢ</span> по этажам, <span className="font-mono">Gн</span>, класс окна, Рис. 4.2</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
 
-                <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
-                  <p className="text-xs text-slate-300">
-                    Кнопка <b className="text-indigo-300">«Параметры»</b> в верхней панели открывает расширенный редактор переопределений, где можно:
-                  </p>
-                  <ul className="list-disc list-inside space-y-2 text-xs text-slate-300">
-                    <li>Изменить толщины и коэффициенты теплопроводности λ и паропроницаемости μ любого слоя наружной стены, покрытия или перекрытия ПТП.</li>
-                    <li>Выбрать или настроить параметры пароизоляции (включая современные материалы типа ilmax tezer V или ilmax 4630).</li>
-                    <li>Ввести собственное нормируемое сопротивление R_тр или санитарно-гигиенический минимум R_мин.</li>
-                    <li>Скорректировать температуру внутреннего воздуха t_в или влажность φ_в помещения.</li>
-                    <li>Настроить параметры теплового баланса подвала: размеры L × B, высоту цоколя h_цок, диаметры теплосетей d_вн, воздухообмен n_а и коэффициент теплоотдачи α_н.п.</li>
-                    <li>Задать собственный аэродинамический коэффициент c_н − c_п или переключить тип местности A/B/C для расчета окон.</li>
+                {/* Разрешено по ключу Подвал */}
+                <div className="rounded-xl border border-teal-600/40 bg-teal-950/20 overflow-hidden">
+                  <div className="px-4 py-2.5 bg-teal-950/60 border-b border-teal-700/40 flex items-center gap-2 font-bold text-teal-300 text-sm">
+                    <Unlock className="w-4 h-4" />
+                    <span>Можно менять ПОСЛЕ расчёта — ключ «Подвал» (раздел 5, ПТП)</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-950/70 text-slate-400 border-b border-slate-800">
+                          <th className="py-2 px-3">Параметр</th>
+                          <th className="py-2 px-3">Где находится</th>
+                          <th className="py-2 px-3">Примечание</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70">
+                        <tr className="bg-teal-950/25">
+                          <td className="py-2 px-3 font-semibold text-teal-200">
+                            Условия эксплуатации ПТП (Авто / А / Б)
+                          </td>
+                          <td className="py-2 px-3">Вкладка «1. Шифр» и вкладка «5. Подвал»</td>
+                          <td className="py-2 px-3 text-slate-300">Примечание 5.2 СП 2.04.01-2020 (сухой/норм. → А, влажн./мокрый → Б)</td>
+                        </tr>
+                        <tr className="bg-cyan-950/25">
+                          <td className="py-2 px-3 font-semibold text-cyan-200">
+                            Замена линолеума на керамическую плитку в бассейне
+                          </td>
+                          <td className="py-2 px-3">Вкладка «5. Подвал» (блок чистого пола ПТП)</td>
+                          <td className="py-2 px-3 text-slate-300">
+                            По умолчанию для бассейна: <span className="font-mono text-white">δ = 12 мм, λ = 0,81 Вт/(м·°С), μ = 0,012 мг/(м·ч·Па)</span>. Все 3 числа и сам переключатель можно менять после расчёта!
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">Толщина δут и λут утеплителя ПТП</td>
+                          <td className="py-2 px-3">Вкладка «5. Подвал» → конструкция ПТП</td>
+                          <td className="py-2 px-3 text-slate-300">Включая шаг подбора и ручную фиксацию толщины</td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">Пароизоляция ПТП</td>
+                          <td className="py-2 px-3">Вкладка «5. Подвал» → влажностный режим</td>
+                          <td className="py-2 px-3 text-slate-300">Выбор материала, добавление/удаление, ручной <span className="font-mono">Rп</span></td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">Коэффициенты αп (11 / 17), αв.цок (8,7), αн.цок (23)</td>
+                          <td className="py-2 px-3">Вкладка «5. Подвал» и «Параметры»</td>
+                          <td className="py-2 px-3 text-slate-300">11 — гладкое перекрытие, 17 — ребристое (не 23!)</td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">Rцок, h₁.ст (начало 1-й зоны), tп.мин, Rmin.пер, RПТП, φп</td>
+                          <td className="py-2 px-3">Вкладка «5. Подвал» → тепловой баланс</td>
+                          <td className="py-2 px-3 text-slate-300">Мгновенно пересчитывает уравнение теплового баланса и <span className="font-mono">tп</span></td>
+                        </tr>
+                        <tr>
+                          <td className="py-2 px-3 font-semibold text-white">Длины контуров труб lобщ и схема (подача / подача+обратка)</td>
+                          <td className="py-2 px-3">Вкладка «5. Подвал» → инженерные сети</td>
+                          <td className="py-2 px-3 text-slate-300">Меняет теплопоступления <span className="font-mono">Qтр</span> в техподполье</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Что фиксируется */}
+                <div className="rounded-xl border border-rose-700/40 bg-rose-950/20 p-4 space-y-2 text-xs">
+                  <div className="flex items-center gap-2 font-bold text-rose-300 text-sm">
+                    <Lock className="w-4 h-4" />
+                    <span>Что ФИКСИРУЕТСЯ после нажатия «Рассчитать» (для обычных ключей)</span>
+                  </div>
+                  <ul className="list-disc pl-5 space-y-1 text-slate-300">
+                    <li>
+                      <strong className="text-white">Ключ «Шифр»:</strong> сам шифр задания (тип
+                      здания, город, этажность <span className="font-mono">N</span>, коды{' '}
+                      <span className="font-mono">С / П / ПТП / У / О</span>), базовые климатические
+                      температуры города и <span className="font-mono">tв / φв</span> на 1-й странице.
+                    </li>
+                    <li>
+                      <strong className="text-white">Ключ «Подвал»:</strong> габариты плана{' '}
+                      <span className="font-mono">L × B</span>, площадь{' '}
+                      <span className="font-mono">Fпол</span>, высота{' '}
+                      <span className="font-mono">Hпод</span>, отметки углов{' '}
+                      <span className="font-mono">h₁…h₄</span>, выбор активных наружных стен,
+                      диаметры, тип изоляции и температуры теплоносителя трубопроводов.
+                    </li>
+                    <li className="text-amber-200">
+                      <strong className="text-amber-300">Мастер-лицензия:</strong> НЕ фиксирует
+                      ничего — все перечисленные поля можно менять повторно сколько угодно раз.
+                    </li>
                   </ul>
                 </div>
-
-                <div className="bg-amber-950/30 border border-amber-800/50 rounded-xl p-3.5 text-xs text-amber-200">
-                  <b>Подсказка:</b> Если в расчет внесены изменения вручную, кнопка «Параметры» подсвечивается янтарным индикатором, а в отчетах указываются фактически примененные значения. Нажатием одной кнопки «Сбросить параметры» можно в любой момент вернуть расчет к эталонным нормативным значениям по шифру.
-                </div>
-
-                <NextButton />
               </div>
             )}
 
-            {/* РАЗДЕЛ 8: Частые вопросы (FAQ) */}
-            {activeSection === 'faq' && (
-              <div className="space-y-6" data-testid="instruction-content-faq">
-                <div>
-                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                    <HelpCircle className="w-5 h-5 text-emerald-400" />
-                    <span>Частые вопросы и советы к защите курсовой</span>
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Теоретические обоснования и ответы на популярные вопросы преподавателей на защите
+            {/* ================= 3. КЛИМАТ И МИКРОКЛИМАТ ================= */}
+            {activeSection === 'climate' && (
+              <div className="space-y-5" data-testid="instruction-content-climate">
+                <p>
+                  Расчётные климатические параметры автоматически подгружаются из{' '}
+                  <strong className="text-white">СН 2.04.02-2020</strong> («Строительная
+                  климатология») по коду города (<span className="font-mono">Г1…Г10</span>), а
+                  микроклимат помещений (<span className="font-mono">tв</span>,{' '}
+                  <span className="font-mono">φв</span>) — по типу здания.
+                </p>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+                    <div className="font-bold text-cyan-300 flex items-center gap-1.5">
+                      <MapPin className="w-4 h-4" />
+                      <span>Наружный климат (СН 2.04.02-2020)</span>
+                    </div>
+                    <ul className="space-y-1 text-slate-300">
+                      <li>• <span className="font-mono text-white">tх.5</span> — средняя t наиболее холодной пятидневки (обесп. 0,92)</li>
+                      <li>• <span className="font-mono text-white">tх.с</span> — наиболее холодные сутки (обесп. 0,92 и 0,98)</li>
+                      <li>• <span className="font-mono text-white">tн.от</span> — средняя t отопительного периода</li>
+                      <li>• <span className="font-mono text-white">zот</span> — продолжительность отопительного периода, сут</li>
+                      <li>• <span className="font-mono text-white">φн.от</span> — средняя относительная влажность отоп. периода, %</li>
+                      <li>• <span className="font-mono text-white">vср</span> — средняя скорость ветра в зимний период, м/с</li>
+                    </ul>
+                    <p className="text-[11px] text-slate-400 pt-1">
+                      <strong>Как изменить:</strong> на вкладке «1. Шифр» → раскройте блок
+                      «Климатические параметры» (до нажатия «Рассчитать») и введите нужные числа.
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+                    <div className="font-bold text-emerald-300 flex items-center gap-1.5">
+                      <Droplets className="w-4 h-4" />
+                      <span>Условия эксплуатации А / Б (табл. 5.1–5.2 СП)</span>
+                    </div>
+                    <p className="text-slate-300">
+                      Территория Беларуси относится к <strong className="text-white">нормальной зоне влажности</strong>:
+                    </p>
+                    <ul className="space-y-1 text-slate-300">
+                      <li>• <strong>Сухой режим</strong> → условия <span className="text-amber-300 font-bold">А (λА)</span></li>
+                      <li>• <strong>Нормальный / Влажный / Мокрый</strong> → условия <span className="text-indigo-300 font-bold">Б (λБ)</span></li>
+                      <li>• <strong>Для ПТП (прим. к табл. 5.2):</strong> при сухом и нормальном режимах принимаются условия <span className="text-teal-300 font-bold">А</span>, при влажном/мокром (например, бассейн) — <span className="text-indigo-300 font-bold">Б</span>.</li>
+                    </ul>
+                    <p className="text-[11px] text-emerald-300/90 pt-1">
+                      <strong>Можно менять после расчёта!</strong> Кнопки «Авто по СП 2.04.01 / А / Б» и «Условия ПТП: Авто / А / Б» всегда разблокированы.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Тепловая инерция D */}
+                <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2 text-xs">
+                  <div className="font-bold text-white">
+                    Выбор расчётной температуры tн по тепловой инерции D (табл. 6.3 СП 2.04.01-2020)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 font-mono text-[11px]">
+                    <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                      <div className="text-rose-300 font-bold">D ≤ 1,5</div>
+                      <div className="text-slate-400 font-sans">tн = tх.с (0,92 / 0,98)</div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                      <div className="text-amber-300 font-bold">1,5 &lt; D ≤ 4,0</div>
+                      <div className="text-slate-400 font-sans">tн = 0,5·(tх.с + tх.5)</div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                      <div className="text-cyan-300 font-bold">4,0 &lt; D ≤ 7,0</div>
+                      <div className="text-slate-400 font-sans">tн = tх.5 (0,92)</div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                      <div className="text-emerald-300 font-bold">D &gt; 7,0</div>
+                      <div className="text-slate-400 font-sans">tн = tх.5 (массивные)</div>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    При необходимости режим расчётной температуры (<span className="font-mono">Авто</span> или ручное значение <span className="font-mono">tн</span>) переключается на 1-й вкладке или в «Параметрах».
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* ================= 4. РАЗДЕЛЫ 1–5 ================= */}
+            {activeSection === 'sections' && (
+              <div className="space-y-4" data-testid="instruction-content-sections">
+                <p>
+                  Порядок разделов в отчёте (HTML, PDF и Word) полностью соответствует эталонному
+                  примеру курсовой работы БНТУ:
+                </p>
+                <div className="space-y-3 text-xs">
+                  <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+                    <div className="font-bold text-white text-sm">Раздел 1. Исходные данные (вкладка «1. Шифр»)</div>
+                    <p className="text-slate-400">
+                      Расшифровка шифра, выбор типа здания, города, расчётных температур <span className="font-mono">tх.5, tх.с, tн.от</span>, влажностного режима, условий эксплуатации (<strong className="text-emerald-300">А/Б — открыты всегда</strong>), <span className="font-mono">Eв, eв, tр</span> (табл. Е.1, линейная интерполяция) и ГСОП (<span className="font-mono">Dd</span>). Поля ФИО и группы изначально пустые — заполните их перед выгрузкой отчёта.
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+                    <div className="font-bold text-white text-sm">Раздел 2. Теплотехнический расчёт наружной стены (С1–С30)</div>
+                    <p className="text-slate-400">
+                      Таблица характеристик слоёв, определение <span className="font-mono">Rт.н</span>, подбор требуемой и принятой толщины утеплителя <span className="font-mono">δут</span> (кратность 10 мм или ручной ввод), проверка <span className="font-mono">Rт ≥ Rт.н</span>, проверка конденсации на внутренней поверхности (<span className="font-mono">τв &gt; tр</span>), проверка тепловой инерции <span className="font-mono">D</span>, влажностный режим (<span className="font-mono">t, E, e</span> по плоскостям + середина утеплителя), автоматический/ручной подбор пароизоляции. Рисунки: <strong>Рис. 2.1</strong> (схема стены) и <strong>Рис. 2.2</strong> (график <span className="font-mono">t, E, e</span>).
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+                    <div className="font-bold text-white text-sm">Раздел 3. Покрытие / чердачное перекрытие (П1–П30)</div>
+                    <p className="text-slate-400">
+                      Для многопустотных ж/б плит автоматически выполняется приведение круглых пустот диаметром <span className="font-mono">d</span> к эквивалентному квадрату <span className="font-mono">a = √(π·d²/4)</span>, расчёт сопротивления по ребру <span className="font-mono">R₁</span>, по пустоте <span className="font-mono">R₂</span> и приведённого <span className="font-mono">Rпл</span>. Влажностный режим строится по наиболее уязвимому сечению — <strong>через воздушную пустоту</strong>. Рисунки: <strong>Рис. 3.1</strong> (конструкция), <strong>Рис. 3.2</strong> (приведение пустоты), <strong>Рис. 3.3</strong> (график <span className="font-mono">t, E, e</span>).
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-950/70 border border-blue-800/40 space-y-1.5">
+                    <div className="font-bold text-blue-300 text-sm flex items-center gap-2">
+                      <Wind className="w-4 h-4" />
+                      <span>Раздел 4. Светопрозрачные конструкции — Окна (О1–О44)</span>
+                    </div>
+                    <p className="text-slate-400">
+                      Геометрическая разбивка оконного блока (Вариант I или II по рис. 6.1–6.2 Шибеко) на светопрозрачную (<span className="font-mono">Fсв</span>) и непрозрачную (<span className="font-mono">Fнепр</span>) части, расчёт <span className="font-mono">Rт.ок</span>, поэтажный расчёт перепада давлений <span className="font-mono">Δpᵢ</span> (гравитационный + ветровой напор), требуемого сопротивления воздухопроницанию <span className="font-mono">Rи.тр</span> и выбор класса окна. Рисунки: <strong>Рис. 4.1</strong> (окно) и <strong>Рис. 4.2</strong> (схема здания).
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-950/70 border border-teal-800/40 space-y-1.5">
+                    <div className="font-bold text-teal-300 text-sm">
+                      Раздел 5. Перекрытие над техподпольем / Подвал (5.1–5.5, ПТП1–ПТП20)
+                    </div>
+                    <p className="text-slate-400">
+                      Полная структура по эталонному примеру: <strong>5.1</strong> Приведённый план <span className="font-mono">L × B</span> и цоколь; <strong>5.2</strong> Разбиение пола по грунту на 4 зоны (<span className="font-mono">w₁ = 2 − h₁.ст</span>, Прил. К.1); <strong>5.3</strong> Теплопоступления от инженерных сетей (отопление, ГВС, циркуляция, учёт схемы подача / подача+обратка); <strong>5.4</strong> Уравнение теплового баланса и расчёт температуры воздуха в техподполье <span className="font-mono">tп</span>; <strong>5.5</strong> Подбор утеплителя и влажностный режим ПТП.
+                    </p>
+                    <p className="text-cyan-200/90 text-[11px] bg-cyan-950/30 border border-cyan-700/40 rounded-lg px-3 py-1.5">
+                      <strong>Для бассейна:</strong> линолеум в составе ПТП автоматически заменяется на{' '}
+                      <strong>керамическую плитку (δ = 12 мм, λ = 0,81 Вт/(м·°С), μ = 0,012 мг/(м·ч·Па))</strong>.
+                      Вы можете включить/выключить замену и изменить все 3 параметра прямо на вкладке
+                      «5. Подвал» — в том числе <strong>после нажатия кнопки «Рассчитать»</strong>.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ================= 5. КАК ИЗМЕНИТЬ ВСЕ ПАРАМЕТРЫ ================= */}
+            {activeSection === 'overrides' && (
+              <div className="space-y-4" data-testid="instruction-content-overrides">
+                <p>
+                  Открыть единый редактор тонкой настройки можно из{' '}
+                  <strong className="text-white">верхней панели (☰ → «Параметры»)</strong> или по
+                  кнопке <strong className="text-cyan-300">«Настроить параметры»</strong> на любой
+                  вкладке. Изменённые значения подсвечиваются значком; сбросить любое поле к норме
+                  СП можно очистив его или нажав «Сбросить все переопределения».
+                </p>
+
+                <div className="overflow-x-auto rounded-xl border border-slate-800">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-950 text-slate-400 border-b border-slate-800">
+                        <th className="py-2 px-3">Категория / параметр</th>
+                        <th className="py-2 px-3">Как изменить</th>
+                        <th className="py-2 px-3">Ед. изм.</th>
+                        <th className="py-2 px-3">После расчёта?</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">Условия эксплуатации (Авто / А / Б)</td>
+                        <td className="py-2 px-3">«1. Шифр» → переключатель «Режим: Авто / А / Б» или «Параметры»</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">А / Б</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">Условия ПТП (прим. 5.2)</td>
+                        <td className="py-2 px-3">«1. Шифр» → «Условия ПТП» или «5. Подвал»</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">А / Б</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">ФИО и группа студента</td>
+                        <td className="py-2 px-3">«1. Шифр» → поля «ФИО студента», «Группа»</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">текст</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">Слои стены / покрытия / ПТП</td>
+                        <td className="py-2 px-3">«Параметры» → «Слои конструкции» (изменить δ, λ, μ, ρ, s, добавить/удалить слой, выбрать из каталога материалов)</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">мм, Вт/(м·°С), мг/(м·ч·Па)</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">Толщина утеплителя δут</td>
+                        <td className="py-2 px-3">Ползунок или поле ввода на вкладках «2. Стена», «3. Покрытие», «5. Подвал»</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">мм</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">Пароизоляция (ПИ)</td>
+                        <td className="py-2 px-3">На вкладках 2, 3, 5: кнопка «Добавить / Убрать ПИ», выбор материала, позиция слоя, ручной ввод Rп или μ</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">мм, м²·ч·Па/мг</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">Плитка в бассейне (ПТП)</td>
+                        <td className="py-2 px-3">«5. Подвал» → переключатель замены линолеума + поля δ (12), λ (0,81), μ (0,012)</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">мм, Вт/(м·°С), мг/(м·ч·Па)</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">Коэффициенты αв, αн, αп, αв.цок, αн.цок</td>
+                        <td className="py-2 px-3">«Параметры» → «Нормативы» (для ПТП — также прямо на вкладке «5. Подвал»)</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">Вт/(м²·°С)</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">Rнорм (стена, покрытие, ПТП, окна), n, Δtн</td>
+                        <td className="py-2 px-3">«Параметры» → «Нормативы и коэффициенты»</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">м²·°С/Вт, °C</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">Многопустотная плита (h, d, шаг b)</td>
+                        <td className="py-2 px-3">«3. Покрытие» → карточка геометрии плиты</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">мм</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">Округление t до 0,1 °C и μвозд</td>
+                        <td className="py-2 px-3">«Параметры» → «Влажностный режим»</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">флаг / мг/(м·ч·Па)</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">Окна: Hэт, hцок, чердак, местность, cн, cп, d</td>
+                        <td className="py-2 px-3">«4. Окна» → блок «Параметры здания для воздухопроницаемости»</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">м, б/р, A/B/C</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">Подвал: Rцок, h₁.ст, tп.мин, φп, длины труб lобщ</td>
+                        <td className="py-2 px-3">«5. Подвал» → блоки баланса и инженерных сетей</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">м²·°С/Вт, м, °C, %</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-white">Масштаб чертежа AutoCAD (H, t min/max, E min/max, шаг)</td>
+                        <td className="py-2 px-3">Вкладка «AutoCAD (графики)» → пресеты и 7 полей шкал</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">мм, °C, Па</td>
+                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-slate-300">Шифр, город, тип здания, N, климат tх.5/tн.от, tв/φв</td>
+                        <td className="py-2 px-3">«1. Шифр» → до нажатия «Рассчитать»</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">код, °C, %</td>
+                        <td className="py-2 px-3 text-amber-300">Только Мастер</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-3 font-semibold text-slate-300">План подвала L×B, Fпол, Hпод, h₁…h₄, стены, Ø труб</td>
+                        <td className="py-2 px-3">«5. Подвал» → до нажатия «Рассчитать подвал»</td>
+                        <td className="py-2 px-3 font-mono text-slate-400">м, м², мм</td>
+                        <td className="py-2 px-3 text-amber-300">Только Мастер</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-blue-950/30 border border-blue-800/50 text-xs text-blue-200">
+                  <strong>Справочник материалов:</strong> в меню <strong>☰ → «Справочник материалов»</strong>{' '}
+                  можно просматривать и искать материалы по Приложению Д СП 2.04.01-2020 с их{' '}
+                  <span className="font-mono">ρ, λА, λБ, sА, sБ, μ</span>.
+                </div>
+              </div>
+            )}
+
+            {/* ================= 6. AUTOCAD 2024 (.DWG) И ГРАФИКИ ================= */}
+            {activeSection === 'autocad' && (
+              <div className="space-y-5" data-testid="instruction-content-autocad">
+                {/* Важное пояснение про высоту рамки H */}
+                <div className="p-4 rounded-xl bg-amber-950/40 border border-amber-500/50 flex items-start gap-3">
+                  <Ruler className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 text-xs">
+                    <div className="font-bold text-amber-300 text-sm">
+                      Запомните: высота рамки H — это высота чертежа!
+                    </div>
+                    <p className="text-amber-100/90">
+                      Все графики строятся в масштабе <strong className="text-white">1:1 в миллиметрах</strong>.
+                      Ширина рамки <span className="font-mono text-white font-bold">W = Σδ</span> (равна суммарной толщине слоёв конструкции в мм),
+                      а <strong className="text-amber-200">высота рамки H — это полная высота чертежа графика по вертикали в мм</strong>{' '}
+                      (например, эталон <span className="font-mono text-white">H = 500 мм</span> или компактный{' '}
+                      <span className="font-mono text-white">H = 210 мм</span>). Внутри экспортируемого{' '}
+                      <span className="font-mono text-cyan-300">.dwg</span> вертикальный размер{' '}
+                      <span className="font-mono">H = ... мм (высота рамки = высота чертежа)</span> вынесен справа от оси давлений.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Прямой экспорт в AutoCAD 2024 (.dwg) */}
+                <div className="p-4 rounded-xl bg-cyan-950/30 border border-cyan-600/40 space-y-2.5 text-xs">
+                  <div className="font-bold text-cyan-200 text-sm flex items-center gap-2">
+                    <Download className="w-4 h-4 text-cyan-400" />
+                    <span>Прямой экспорт .DWG для AutoCAD 2024 (формат AC1032)</span>
+                  </div>
+                  <p className="text-slate-300">
+                    На вкладке <strong>«AutoCAD (графики)»</strong> доступны 3 кнопки выгрузки:
+                  </p>
+                  <ul className="space-y-1 text-slate-300 list-disc pl-5">
+                    <li>
+                      <strong className="text-white">«Скачать .DWG (AutoCAD 2024)»</strong> — реальный бинарный файл <span className="font-mono text-cyan-300">.dwg (AC1032, AutoCAD 2018–2026)</span> для выбранного графика (Стена / Покрытие / ПТП). Левый нижний угол рамки привязан точно к <span className="font-mono text-cyan-300">#0,0</span>.
+                    </li>
+                    <li>
+                      <strong className="text-white">«Все 3 графика в одном .DWG»</strong> — Стена (в <span className="font-mono">#0,0</span>), Покрытие и ПТП аккуратно разложены рядом в одном файле модели.
+                    </li>
+                    <li>
+                      <strong className="text-white">«Скачать .DXF»</strong> — резервный текстовый ASCII DXF (<span className="font-mono">AC1032</span>) для старых версий, NanoCAD или КОМПАС-3D.
+                    </li>
+                  </ul>
+                  <p className="text-[11px] text-slate-400">
+                    После открытия .dwg в AutoCAD 2024 выполните двойной клик колёсиком мыши (команда <span className="font-mono text-white">ПОКАЗАТЬ → Границы / ZOOM Extents</span>), чтобы весь чертёж встал по центру экрана.
                   </p>
                 </div>
 
-                <div className="space-y-4">
-                  <div className="bg-gradient-to-r from-blue-950/60 via-slate-950/80 to-indigo-950/60 border border-blue-500/40 rounded-xl p-4 space-y-2.5">
-                    <div className="flex items-center gap-2">
-                      <div className="w-6 h-6 rounded-lg bg-blue-600 text-white flex items-center justify-center text-xs font-bold shrink-0">
-                        1
-                      </div>
-                      <h4 className="font-bold text-white text-xs sm:text-sm">
-                        Кто создал это приложение?
-                      </h4>
+                {/* Таблица слоёв DWG */}
+                <div className="space-y-2">
+                  <div className="font-bold text-white text-sm">
+                    Слои и порядок прорисовки в файле .DWG (строго по инструкции)
+                  </div>
+                  <div className="overflow-x-auto rounded-xl border border-slate-800">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-950 text-slate-400 border-b border-slate-800">
+                          <th className="py-2 px-3">Имя слоя</th>
+                          <th className="py-2 px-3">Цвет (ACI)</th>
+                          <th className="py-2 px-3">Толщина / тип</th>
+                          <th className="py-2 px-3">Назначение</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70 font-mono text-[11px]">
+                        <tr><td className="py-1.5 px-3 text-slate-300">Штриховка</td><td className="py-1.5 px-3">Серый (9)</td><td className="py-1.5 px-3">0.13 мм</td><td className="py-1.5 px-3 font-sans text-slate-400">Задний план — векторная штриховка слоёв</td></tr>
+                        <tr><td className="py-1.5 px-3 text-rose-300">Зона_конденсации</td><td className="py-1.5 px-3">Красный (1)</td><td className="py-1.5 px-3">0.15 мм</td><td className="py-1.5 px-3 font-sans text-slate-400">Штриховка области e ≥ E (если есть)</td></tr>
+                        <tr><td className="py-1.5 px-3 text-white">Разрез_Слои</td><td className="py-1.5 px-3">Белый/Чёрн. (7)</td><td className="py-1.5 px-3">0.25 мм</td><td className="py-1.5 px-3 font-sans text-slate-400">Вертикальные границы слоёв конструкции</td></tr>
+                        <tr><td className="py-1.5 px-3 text-slate-300">Сетка_Оси</td><td className="py-1.5 px-3">Серый (8)</td><td className="py-1.5 px-3">0.15 мм</td><td className="py-1.5 px-3 font-sans text-slate-400">Сетка и засечки (как МАССИВПРЯМОУГ)</td></tr>
+                        <tr><td className="py-1.5 px-3 text-white font-bold">Рамка</td><td className="py-1.5 px-3">Белый/Чёрн. (7)</td><td className="py-1.5 px-3">0.50 мм</td><td className="py-1.5 px-3 font-sans text-slate-400">Основная рамка W × H с углом в #0,0</td></tr>
+                        <tr><td className="py-1.5 px-3 text-rose-400 font-bold">График_t</td><td className="py-1.5 px-3">Красный (1)</td><td className="py-1.5 px-3">0.35 мм</td><td className="py-1.5 px-3 font-sans text-slate-400">Полилиния температуры t(x)</td></tr>
+                        <tr><td className="py-1.5 px-3 text-sky-400 font-bold">График_E_нас</td><td className="py-1.5 px-3">Синий (5)</td><td className="py-1.5 px-3">0.35 мм</td><td className="py-1.5 px-3 font-sans text-slate-400">Полилиния насыщенного пара E(x) (регистронезависимо)</td></tr>
+                        <tr><td className="py-1.5 px-3 text-amber-400 font-bold">График_e_парц</td><td className="py-1.5 px-3">Оранж. (30)</td><td className="py-1.5 px-3">0.35 мм DASHED</td><td className="py-1.5 px-3 font-sans text-slate-400">Пунктирная полилиния парц. давления e(x)</td></tr>
+                        <tr><td className="py-1.5 px-3 text-slate-200">Размеры</td><td className="py-1.5 px-3">Белый/Чёрн. (7)</td><td className="py-1.5 px-3">0.18 мм</td><td className="py-1.5 px-3 font-sans text-slate-400">Толщины δᵢ, Σδ и высота H чертежа</td></tr>
+                        <tr><td className="py-1.5 px-3 text-slate-200">Подписи</td><td className="py-1.5 px-3">Белый/Чёрн. (7)</td><td className="py-1.5 px-3">0.18 мм</td><td className="py-1.5 px-3 font-sans text-slate-400">MText с маскировкой фона (UseDrawingWindowColor)</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Ручное построение PLINE */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+                    <div className="font-bold text-white">Если строите вручную через ПОЛИЛИНИЯ</div>
+                    <p className="text-slate-400">
+                      1) Перенесите левый нижний угол рамки <span className="font-mono">W × H</span> в <span className="font-mono text-cyan-300">#0,0</span>.<br />
+                      2) <strong className="text-amber-300">Отключите F3 (ОСНАП) и F12 (ДИН)!</strong><br />
+                      3) Введите <span className="font-mono text-white">ПОЛИЛИНИЯ</span> (<span className="font-mono">PLINE</span>) → нажмите «Копировать» для <span className="font-mono">t / E / e</span> → кликните в командную строку → <span className="font-mono text-white">Ctrl+V</span> → Enter.
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+                    <div className="font-bold text-white flex items-center gap-1.5">
+                      <ImageIcon className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>Галерея чертежей (вкладка «Графики»)</span>
                     </div>
-                    <div className="text-xs text-slate-200 pl-8 space-y-2">
-                      <p>
-                        Автор и разработчик расчетного комплекса:{' '}
-                        <b className="text-sky-300 font-semibold">{contact.fullName}</b>
-                        {contact.groupName ? (
-                          <>
-                            , студент группы <b className="text-white font-mono">{contact.groupName}</b>
-                          </>
-                        ) : null}{' '}
-                        ({contact.university}).
-                      </p>
-                      <p className="flex flex-wrap items-center gap-2 text-slate-300">
-                        <span>Для связи, вопросов, предложений и исправления ошибок ввода:</span>
-                        <a
-                          href={telegramUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          data-testid="faq-author-telegram-link"
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 font-mono text-xs transition cursor-pointer"
-                        >
-                          <span>Telegram: {contact.telegram}</span>
-                        </a>
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-1.5">
-                    <h4 className="font-bold text-white text-xs">
-                      2. Почему фактическое R0ф отличается от термического сопротивления Rт?
-                    </h4>
-                    <p className="text-xs text-slate-300">
-                      Потому что общее сопротивление теплопередаче R0ф учитывает сопротивление теплоотдаче внутренней поверхности (Rв = 1/αв = 1/8,7 ≈ 0,115) и наружной поверхности (Rн = 1/αн = 1/23 ≈ 0,043), а также коэффициент теплотехнической однородности r: R0ф = (Rв + Rт + Rн) · r. Термическое сопротивление Rт отражает только сумму слоев конструкции без учета теплоотдачи и мостиков холода.
-                    </p>
-                  </div>
-
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-1.5">
-                    <h4 className="font-bold text-white text-xs">
-                      3. Как по графику Фокина доказывается отсутствие влагонакопления?
-                    </h4>
-                    <p className="text-xs text-slate-300">
-                      По методу Фокина строится график распределения парциального давления водяного пара e(x) и упругости насыщенного водяного пара E(x) в масштабе сопротивлений паропроницанию Rп. Если линия e(x) везде лежит ниже кривой E(x) и не касается ее, выпадение конденсата в толще ограждения отсутствует, и влажностный режим конструкции считается обеспеченным.
-                    </p>
-                  </div>
-
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-1.5">
-                    <h4 className="font-bold text-white text-xs">
-                      4. Зачем в техподполье считаются два тепловых баланса?
-                    </h4>
-                    <p className="text-xs text-slate-300">
-                      Первый баланс рассчитывается при минимально допустимом санитарно-гигиеническом сопротивлении перекрытия R_мин.пер, чтобы определить минимально необходимую температуру подполья t_п1. Второй баланс выполняется уже с фактическим утеплением перекрытия (R0ф), что отражает реальный температурный режим техподполья t_п2 при эксплуатации с учетом утепления.
-                    </p>
-                  </div>
-
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-1.5">
-                    <h4 className="font-bold text-white text-xs">
-                      5. Как восстановить исходный шифр задания?
-                    </h4>
-                    <p className="text-xs text-slate-300">
-                      На вкладке «1. Исходные и шифр» выберите нужный пресет из выпадающего списка или введите шифр вручную. Если были внесены ручные переопределения, в окне «Параметры» нажмите кнопку «Сбросить параметры».
-                    </p>
-                  </div>
-
-                  <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-1.5">
-                    <h4 className="font-bold text-white text-xs">
-                      6. Где сохраняются мои проекты?
-                    </h4>
-                    <p className="text-xs text-slate-300">
-                      В боковом меню («Меню» → «База проектов») можно сохранять неограниченное количество вариантов расчета с заметками. Все данные надежно хранятся локально в вашем браузере (IndexedDB).
+                    <p className="text-slate-400">
+                      Все чертежи конструкций и графики <span className="font-mono">t, E, e</span> собраны на вкладке <strong>«Графики и чертежи»</strong>. Каждый рисунок (с контрастными подписями и белой обводкой поверх штриховки) можно скачать по отдельности или пакетом в <strong>PDF, JPEG, PNG, SVG или ZIP</strong>.
                     </p>
                   </div>
                 </div>
 
-                <div className="pt-6 pb-2 border-t border-slate-800/80 text-center text-xs text-slate-400">
-                  Вы дошли до конца руководства. Нажмите кнопку ниже для закрытия (напоминание: эта инструкция всегда доступна в боковом <b className="text-slate-300">Меню</b>).
+                <p className="text-[11px] text-slate-400">
+                  Подсказка по AutoCAD: для символа градуса «°» набирайте <span className="font-mono text-cyan-300">%%d</span> (например, <span className="font-mono">18%%dC</span> → 18°C); для засечек шкал используйте <span className="font-mono text-white">МАССИВПРЯМОУГ</span> (<span className="font-mono">ARRAYRECT</span>) с готовым шагом из карточек на вкладке AutoCAD.
+                </p>
+              </div>
+            )}
+
+            {/* ================= 7. СОХРАНЕНИЕ ПРОЕКТОВ ================= */}
+            {activeSection === 'projects' && (
+              <div className="space-y-4" data-testid="instruction-content-projects">
+                <p>
+                  Приложение хранит все ваши проекты локально в браузере в надёжной базе{' '}
+                  <strong className="text-white">IndexedDB</strong>. В проект сохраняются{' '}
+                  <strong>и шифр, и все настройки подвала (включая геометрию, зоны и трубы)</strong>,
+                  а также все ручные переопределения из редактора «Параметры».
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                  <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+                    <div className="font-bold text-white flex items-center gap-1.5">
+                      <Save className="w-4 h-4 text-emerald-400" />
+                      <span>Быстрое сохранение</span>
+                    </div>
+                    <p className="text-slate-400">
+                      В меню <strong>☰ → «Сохранить проект»</strong> текущее состояние мгновенно записывается в базу с датой и временем.
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+                    <div className="font-bold text-white flex items-center gap-1.5">
+                      <FolderOpen className="w-4 h-4 text-blue-400" />
+                      <span>Открытие и восстановление</span>
+                    </div>
+                    <p className="text-slate-400">
+                      В <strong>☰ → «Мои проекты»</strong> можно открыть любой сохранённый вариант: подтянутся и шифр, и параметры подвала.
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+                    <div className="font-bold text-white flex items-center gap-1.5">
+                      <HardDrive className="w-4 h-4 text-cyan-400" />
+                      <span>Резервная копия JSON</span>
+                    </div>
+                    <p className="text-slate-400">
+                      Чтобы перенести проект на другой компьютер или браузер, экспортируйте его в файл <span className="font-mono">.json</span> и импортируйте обратно.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ================= 8. ЭКСПОРТ И ОТЧЁТЫ ================= */}
+            {activeSection === 'export' && (
+              <div className="space-y-4" data-testid="instruction-content-export">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  <div className="p-4 rounded-xl bg-indigo-950/30 border border-indigo-600/40 space-y-1.5">
+                    <div className="font-bold text-indigo-200 flex items-center gap-2 text-sm">
+                      <FileText className="w-4 h-4 text-indigo-400" />
+                      <span>Microsoft Word (.docx, ГОСТ 2.105)</span>
+                    </div>
+                    <p className="text-slate-300">
+                      Полноценная пояснительная записка с редактируемыми математическими формулами{' '}
+                      <strong className="text-white">OMML</strong>, таблицами, чертежами конструкций,
+                      графиками <span className="font-mono">t, E, e</span> и штампами ЕСКД.
+                    </p>
+                    <p className="text-[11px] text-indigo-300">
+                      Доступно без пароля при активации обоих ключей («Шифр» + «Подвал») или мастер-лицензии (иначе по паролю).
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-cyan-950/30 border border-cyan-600/40 space-y-1.5">
+                    <div className="font-bold text-cyan-200 flex items-center gap-2 text-sm">
+                      <Compass className="w-4 h-4 text-cyan-400" />
+                      <span>AutoCAD 2024 (.dwg / .dxf)</span>
+                    </div>
+                    <p className="text-slate-300">
+                      Нативные бинарные чертежи <span className="font-mono text-white">.dwg (AC1032)</span> для
+                      стены, покрытия и ПТП (по отдельности в <span className="font-mono">#0,0</span> и
+                      все 3 графика в одном файле) + резервный <span className="font-mono">.dxf</span>.
+                    </p>
+                    <p className="text-[11px] text-cyan-300">
+                      Доступно на вкладке «AutoCAD (графики)». Высота рамки H = высота чертежа.
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+                    <div className="font-bold text-white flex items-center gap-2 text-sm">
+                      <ImageIcon className="w-4 h-4 text-blue-400" />
+                      <span>PDF и галерея рисунков</span>
+                    </div>
+                    <p className="text-slate-300">
+                      Во вкладке <strong>«6. Отчёт (ГОСТ)»</strong> доступна печать и сохранение в{' '}
+                      <strong>PDF</strong>. Во вкладке <strong>«Графики и чертежи»</strong> все
+                      рисунки можно скачать по отдельности или архивом (<strong>PDF, JPEG, PNG, SVG, ZIP</strong>).
+                    </p>
+                  </div>
+
+                  <div className="p-4 rounded-xl bg-emerald-950/25 border border-emerald-700/40 space-y-1.5">
+                    <div className="font-bold text-emerald-300 flex items-center gap-2 text-sm">
+                      <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                      <span>Microsoft Excel (.xlsx, 16 листов)</span>
+                    </div>
+                    <p className="text-slate-300">
+                      Автономная расчётная книга с живыми формулами, листами «В_отчет»,
+                      «Формулы_расчета», 6 графиками Шибеко и листом «AutoCAD_Графики».
+                    </p>
+                    <p className="text-[11px] text-amber-300 font-semibold flex items-center gap-1">
+                      <Crown className="w-3.5 h-3.5 shrink-0" />
+                      <span>Кнопка экспорта в Excel отображается только при активации мастер-лицензии.</span>
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ================= 9. FAQ И АВТОР ================= */}
+            {activeSection === 'faq' && (
+              <div className="space-y-5" data-testid="instruction-content-faq">
+                <div className="space-y-2.5 text-xs">
+                  {[
+                    [
+                      'Почему я нажал «Рассчитать», а преподаватель сказал сменить условия А на Б?',
+                      'Переключите режим прямо на вкладке «1. Шифр» (кнопки «Авто / А / Б» и «Условия ПТП: Авто / А / Б») или в редакторе «Параметры». Условия эксплуатации НЕ блокируются после расчёта и сразу пересчитывают всю работу.',
+                    ],
+                    [
+                      'Куда пропала кнопка «Скачать Excel (.xlsx)» с первой страницы?',
+                      'Экспорт в Excel (.xlsx) доступен только при активации мастер-лицензии. Для сдачи курсовой используйте экспорт пояснительной записки Word (.docx), PDF, галерею рисунков и экспорт .dwg для AutoCAD 2024.',
+                    ],
+                    [
+                      'Как открыть скачанный .dwg в AutoCAD 2024, если лист кажется пустым?',
+                      'Дважды кликните колёсиком мыши (или введите команду ПОКАЗАТЬ → Границы / Z → E). Левый нижний угол рамки находится точно в координатах #0,0, ширина W = Σδ мм, высота рамки H = высота чертежа в мм.',
+                    ],
+                    [
+                      'Почему для ПТП коэффициент αп = 11 или 17, а не 23 Вт/(м²·°С)?',
+                      'Техподполье — замкнутое пространство без ветра. По СП 2.04.01-2020 для гладкого потолка подполья принимается αп = 11, для ребристого — αп = 17 Вт/(м²·°С) (23 относится только к наружному воздуху).',
+                    ],
+                    [
+                      'Как в бассейне изменить керамическую плитку в ПТП?',
+                      'Откройте вкладку «5. Подвал» — там автоматически подставлена керамическая плитка (δ = 12 мм, λ = 0,81, μ = 0,012) вместо линолеума. Переключатель и все 3 значения можно менять даже после нажатия кнопки «Рассчитать».',
+                    ],
+                    [
+                      'Как получить ключ доступа или сбросить ошибочно зафиксированный шифр?',
+                      'Напишите разработчику в Telegram (контакт ниже) и укажите ваш ключ или ФИО.',
+                    ],
+                  ].map(([q, a], idx) => (
+                    <div key={idx} className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+                      <div className="font-bold text-white">{q}</div>
+                      <p className="text-slate-400">{a}</p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Карточка автора */}
+                <div className="p-4 rounded-xl bg-gradient-to-r from-blue-950/60 via-slate-950 to-indigo-950/50 border border-blue-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5 text-xs">
+                    <div className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold">
+                      Разработчик приложения и поддержка
+                    </div>
+                    <div className="text-sm font-bold text-white">{contact.fullName}</div>
+                    <div className="text-slate-300">
+                      {contact.university} · группа <span className="font-mono text-white">{contact.groupName}</span>
+                    </div>
+                  </div>
+                  <a
+                    href={telegramUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="faq-author-telegram-link"
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow transition shrink-0"
+                  >
+                    <span>Telegram: {contact.telegram}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </a>
                 </div>
               </div>
             )}
           </main>
         </div>
 
-        {/* Нижний колонтитул модального окна с напоминанием */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-5 py-3 border-t border-slate-800 bg-slate-950/80 text-xs">
-          <div className="flex items-center gap-2 text-blue-300 font-medium">
-            <BookOpen className="w-4 h-4 text-blue-400 shrink-0" />
-            <span>Напоминание: эта инструкция всегда доступна в боковом «Меню».</span>
-          </div>
+        {/* Подвал модалки */}
+        <footer className="px-4 sm:px-6 py-3 bg-slate-950/90 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+          <label className="inline-flex items-center gap-2 text-xs text-slate-400 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={dontShowAgain}
+              onChange={(e) => handleToggleDontShow(e.target.checked)}
+              className="w-4 h-4 rounded accent-blue-600 cursor-pointer"
+            />
+            <span>Больше не показывать автоматически при запуске</span>
+          </label>
 
-          <div className="flex items-center gap-3">
-            <label className="hidden lg:flex items-center gap-1.5 cursor-pointer text-slate-400 text-[11px]">
-              <input
-                type="checkbox"
-                checked={dontShowAgain}
-                onChange={(e) => handleToggleDontShow(e.target.checked)}
-                className="w-3.5 h-3.5 rounded border-slate-700 bg-slate-900 text-blue-600"
-              />
-              <span>Не открывать при запуске</span>
-            </label>
+          <div className="flex items-center justify-between sm:justify-end gap-2">
+            {prevSection && (
+              <button
+                type="button"
+                onClick={() => setActiveSection(prevSection.id)}
+                className="px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
+              >
+                ← {prevSection.shortTitle}
+              </button>
+            )}
+            {nextSection && (
+              <button
+                type="button"
+                onClick={() => setActiveSection(nextSection.id)}
+                className="px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition cursor-pointer"
+              >
+                {nextSection.shortTitle} →
+              </button>
+            )}
             <button
               type="button"
-              onClick={onClose}
               data-testid="instruction-modal-understood-btn"
-              className="px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-600/30 transition cursor-pointer"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white shadow transition flex items-center gap-1.5 cursor-pointer"
             >
-              Понятно, закрыть
+              <CheckCircle2 className="w-4 h-4" />
+              <span>Понятно, перейти к расчёту</span>
             </button>
           </div>
-        </div>
+        </footer>
       </div>
     </div>
   );

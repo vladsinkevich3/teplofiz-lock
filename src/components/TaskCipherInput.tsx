@@ -36,6 +36,11 @@ interface TaskCipherInputProps {
   onCommitCipher?: () => void;
   onResetDraftCipher?: () => void;
   onUpdateStudentInfo?: (patch: { studentName?: string; groupName?: string }) => void;
+  onUpdateOperatingConditions?: (patch: {
+    operatingConditionMode?: 'auto' | 'A' | 'B';
+    operatingConditionOverride?: 'A' | 'B' | undefined;
+    basementOperatingConditionMode?: 'A' | 'B' | undefined;
+  }) => void;
   isCipherLocked?: boolean;
   onOpenOverridesEditor?: () => void;
   onExportExcel?: () => void;
@@ -84,6 +89,7 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
   onCommitCipher,
   onResetDraftCipher,
   onUpdateStudentInfo,
+  onUpdateOperatingConditions,
   isCipherLocked = false,
   onOpenOverridesEditor,
   onExportExcel,
@@ -240,50 +246,80 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
         </div>
       )}
 
-      {/* Баннер автономной книги Microsoft Excel (.xlsx) с 16 листами и экспорта в Microsoft Word (.docx) */}
-      {onExportExcel && (
-        <div className="bg-gradient-to-r from-emerald-950/70 via-slate-900 to-blue-950/60 border border-emerald-500/30 rounded-2xl p-5 shadow-lg">
+      {/* Баннер экспорта пояснительной записки Word (.docx) и книги Excel (.xlsx — только при мастер-лицензии) */}
+      {(onExportExcel || onExportWord) && (
+        <div
+          data-testid="task-export-banner"
+          className={`rounded-2xl p-5 shadow-lg border ${
+            onExportExcel
+              ? 'bg-gradient-to-r from-emerald-950/70 via-slate-900 to-blue-950/60 border-emerald-500/30'
+              : 'bg-gradient-to-r from-indigo-950/70 via-slate-900 to-blue-950/60 border-indigo-500/30'
+          }`}
+        >
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-2">
               <div className="flex items-center space-x-2.5">
-                <div className="w-9 h-9 rounded-xl bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
-                  <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
+                <div
+                  className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                    onExportExcel
+                      ? 'bg-emerald-600/20 border-emerald-500/40'
+                      : 'bg-indigo-600/20 border-indigo-500/40'
+                  }`}
+                >
+                  {onExportExcel ? (
+                    <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
+                  ) : (
+                    <FileText className="w-5 h-5 text-indigo-400" />
+                  )}
                 </div>
                 <div>
                   <h2 className="text-base font-bold text-white">
-                    Автономный калькулятор Microsoft Excel (.xlsx, 16 листов) и пояснительная записка Word (.docx)
+                    {onExportExcel
+                      ? 'Автономный калькулятор Microsoft Excel (.xlsx, 16 листов) и пояснительная записка Word (.docx)'
+                      : 'Готовая пояснительная записка Microsoft Word (.docx) по ГОСТ 2.105'}
                   </h2>
                   <p className="text-xs text-slate-300">
-                    Скачайте расчетную книгу Excel (включая листы «В_отчет» и «Формулы_расчета», 6 графиков Шибеко с ПТП и AutoCAD) или готовую пояснительную записку Microsoft Word (.docx) с полным сохранением структуры таблиц из листа «В_отчет».
+                    {onExportExcel
+                      ? 'Мастер-лицензия активна: скачайте расчетную книгу Excel (включая «В_отчет», «Формулы_расчета», 6 графиков Шибеко и AutoCAD) или готовую пояснительную записку Microsoft Word (.docx).'
+                      : 'Скачайте полностью оформленную пояснительную записку Microsoft Word (.docx) с формулами OMML, таблицами, чертежами конструкций и графиками тепловлажностного режима.'}
                   </p>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-2 pt-1 text-[11px] text-slate-300">
-                <span className="bg-slate-900/90 border border-slate-700/80 rounded-md px-2 py-0.5">Ввод_и_Итоги</span>
-                <span className="bg-slate-900/90 border border-amber-700/70 text-amber-300 rounded-md px-2 py-0.5">В_отчет (таблицы ГОСТ)</span>
-                <span className="bg-slate-900/90 border border-indigo-700/70 text-indigo-300 rounded-md px-2 py-0.5">Формулы_расчета</span>
-                <span className="bg-slate-900/90 border border-slate-700/80 rounded-md px-2 py-0.5">Стена_Расчет + Покрытие_Расчет</span>
-                <span className="bg-slate-900/90 border border-emerald-700/70 text-emerald-300 rounded-md px-2 py-0.5">Графики_Шибеко (6 графиков)</span>
-                <span className="bg-slate-900/90 border border-cyan-700/70 text-cyan-300 rounded-md px-2 py-0.5">AutoCAD_Графики</span>
-              </div>
+              {onExportExcel ? (
+                <div className="flex flex-wrap gap-2 pt-1 text-[11px] text-slate-300">
+                  <span className="bg-slate-900/90 border border-slate-700/80 rounded-md px-2 py-0.5">Ввод_и_Итоги</span>
+                  <span className="bg-slate-900/90 border border-amber-700/70 text-amber-300 rounded-md px-2 py-0.5">В_отчет (таблицы ГОСТ)</span>
+                  <span className="bg-slate-900/90 border border-indigo-700/70 text-indigo-300 rounded-md px-2 py-0.5">Формулы_расчета</span>
+                  <span className="bg-slate-900/90 border border-slate-700/80 rounded-md px-2 py-0.5">Стена_Расчет + Покрытие_Расчет</span>
+                  <span className="bg-slate-900/90 border border-emerald-700/70 text-emerald-300 rounded-md px-2 py-0.5">Графики_Шибеко (6 графиков)</span>
+                  <span className="bg-slate-900/90 border border-cyan-700/70 text-cyan-300 rounded-md px-2 py-0.5">AutoCAD_Графики</span>
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-2 pt-1 text-[11px] text-slate-300">
+                  <span className="bg-slate-900/90 border border-indigo-700/60 text-indigo-200 rounded-md px-2 py-0.5">Формулы Word (OMML)</span>
+                  <span className="bg-slate-900/90 border border-slate-700/80 rounded-md px-2 py-0.5">Таблицы по СП 2.04.01-2020</span>
+                  <span className="bg-slate-900/90 border border-cyan-700/60 text-cyan-200 rounded-md px-2 py-0.5">Чертежи и графики t, E, e</span>
+                  <span className="bg-slate-900/90 border border-emerald-700/60 text-emerald-200 rounded-md px-2 py-0.5">AutoCAD 2024 .DWG (во вкладке AutoCAD)</span>
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={
-                  isCipherLicensed
-                    ? onExportExcel
-                    : () => onRequireCipherLicense?.('Скачивание расчетной книги Excel доступно после активации ключа расчёта по шифру.')
-                }
-                className="px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm shadow-lg shadow-emerald-950/50 transition flex items-center justify-center space-x-2 cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                <span>Скачать Excel (.xlsx)</span>
-                <Lock className="w-3.5 h-3.5 opacity-80" />
-              </button>
+              {onExportExcel && (
+                <button
+                  type="button"
+                  data-testid="task-export-excel-btn"
+                  onClick={onExportExcel}
+                  className="px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm shadow-lg shadow-emerald-950/50 transition flex items-center justify-center space-x-2 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Скачать Excel (.xlsx)</span>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200" />
+                </button>
+              )}
               {onExportWord && (
                 <button
                   type="button"
+                  data-testid="task-export-word-btn"
                   onClick={onExportWord}
                   title={
                     isWordLicensed
@@ -759,78 +795,112 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
             </div>
           </div>
 
-          {/* Переключатель режима: Авто / Принудительно А / Принудительно Б */}
-          <div className={`flex items-center gap-1.5 bg-slate-950 p-1.5 rounded-xl border border-slate-800 self-start lg:self-center ${isCipherLocked ? 'opacity-60' : ''}`}>
-            <span className="text-[11px] text-slate-400 px-2 font-medium">Режим:</span>
-            <button
-              type="button"
-              disabled={isCipherLocked}
-              onClick={() => {
-                guardAction('Для смены условий эксплуатации активируйте ключ расчёта по шифру.', () => {
-                  const nextOverrides = {
-                    ...activeDraft.overrides,
-                    operatingConditionMode: 'auto' as const,
-                    operatingConditionOverride: undefined,
-                  };
-                  updateDraft({ ...activeDraft, overrides: nextOverrides });
-                });
-              }}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${
-                isCipherLocked ? 'cursor-not-allowed' : 'cursor-pointer'
-              } ${
-                !activeDraft.overrides?.operatingConditionMode || activeDraft.overrides?.operatingConditionMode === 'auto'
-                  ? 'bg-blue-600 text-white shadow'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Авто по СП 2.04.01
-            </button>
-            <button
-              type="button"
-              disabled={isCipherLocked}
-              onClick={() => {
-                guardAction('Для смены условий эксплуатации активируйте ключ расчёта по шифру.', () => {
-                  const nextOverrides = {
-                    ...activeDraft.overrides,
-                    operatingConditionMode: 'A' as const,
-                    operatingConditionOverride: 'A' as const,
-                  };
-                  updateDraft({ ...activeDraft, overrides: nextOverrides });
-                });
-              }}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${
-                isCipherLocked ? 'cursor-not-allowed' : 'cursor-pointer'
-              } ${
-                activeDraft.overrides?.operatingConditionMode === 'A'
-                  ? 'bg-amber-600 text-white shadow'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Условия А (λА)
-            </button>
-            <button
-              type="button"
-              disabled={isCipherLocked}
-              onClick={() => {
-                guardAction('Для смены условий эксплуатации активируйте ключ расчёта по шифру.', () => {
-                  const nextOverrides = {
-                    ...activeDraft.overrides,
-                    operatingConditionMode: 'B' as const,
-                    operatingConditionOverride: 'B' as const,
-                  };
-                  updateDraft({ ...activeDraft, overrides: nextOverrides });
-                });
-              }}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${
-                isCipherLocked ? 'cursor-not-allowed' : 'cursor-pointer'
-              } ${
-                activeDraft.overrides?.operatingConditionMode === 'B'
-                  ? 'bg-indigo-600 text-white shadow'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Условия Б (λБ)
-            </button>
+          {/* Переключатель режима: Авто / Принудительно А / Принудительно Б (доступен и после расчёта!) */}
+          <div className="flex flex-col items-start lg:items-end gap-1 self-start lg:self-center">
+            <div className="flex flex-wrap items-center gap-1.5 bg-slate-950 p-1.5 rounded-xl border border-slate-800">
+              <span className="text-[11px] text-slate-400 px-2 font-medium">Режим:</span>
+              <button
+                type="button"
+                data-testid="task-opcond-auto"
+                onClick={() => {
+                  if (!isCipherLicensed) {
+                    onRequireCipherLicense?.('Для смены условий эксплуатации активируйте ключ расчёта по шифру.');
+                    return;
+                  }
+                  if (onUpdateOperatingConditions) {
+                    onUpdateOperatingConditions({
+                      operatingConditionMode: 'auto',
+                      operatingConditionOverride: undefined,
+                    });
+                  } else {
+                    updateDraft({
+                      ...activeDraft,
+                      overrides: {
+                        ...activeDraft.overrides,
+                        operatingConditionMode: 'auto',
+                        operatingConditionOverride: undefined,
+                      },
+                    });
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                  !activeDraft.overrides?.operatingConditionMode || activeDraft.overrides?.operatingConditionMode === 'auto'
+                    ? 'bg-blue-600 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Авто по СП 2.04.01
+              </button>
+              <button
+                type="button"
+                data-testid="task-opcond-A"
+                onClick={() => {
+                  if (!isCipherLicensed) {
+                    onRequireCipherLicense?.('Для смены условий эксплуатации активируйте ключ расчёта по шифру.');
+                    return;
+                  }
+                  if (onUpdateOperatingConditions) {
+                    onUpdateOperatingConditions({
+                      operatingConditionMode: 'A',
+                      operatingConditionOverride: 'A',
+                    });
+                  } else {
+                    updateDraft({
+                      ...activeDraft,
+                      overrides: {
+                        ...activeDraft.overrides,
+                        operatingConditionMode: 'A',
+                        operatingConditionOverride: 'A',
+                      },
+                    });
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                  activeDraft.overrides?.operatingConditionMode === 'A'
+                    ? 'bg-amber-600 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Условия А (λА)
+              </button>
+              <button
+                type="button"
+                data-testid="task-opcond-B"
+                onClick={() => {
+                  if (!isCipherLicensed) {
+                    onRequireCipherLicense?.('Для смены условий эксплуатации активируйте ключ расчёта по шифру.');
+                    return;
+                  }
+                  if (onUpdateOperatingConditions) {
+                    onUpdateOperatingConditions({
+                      operatingConditionMode: 'B',
+                      operatingConditionOverride: 'B',
+                    });
+                  } else {
+                    updateDraft({
+                      ...activeDraft,
+                      overrides: {
+                        ...activeDraft.overrides,
+                        operatingConditionMode: 'B',
+                        operatingConditionOverride: 'B',
+                      },
+                    });
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                  activeDraft.overrides?.operatingConditionMode === 'B'
+                    ? 'bg-indigo-600 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Условия Б (λБ)
+              </button>
+            </div>
+            {isCipherLocked && (
+              <span className="text-[10px] text-emerald-400 font-medium px-1">
+                Доступно для изменения после расчёта
+              </span>
+            )}
           </div>
         </div>
 
@@ -1667,22 +1737,32 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
                     норма: {baseBType.default_phi_v}%
                   </span>
                 </div>
-                <div className="bg-slate-950/70 p-2.5 rounded-xl border border-slate-800 space-y-1">
-                  <span className="text-[10px] text-teal-300 block">Условия ПТП (прим. 5.2)</span>
+                <div className="bg-slate-950/70 p-2.5 rounded-xl border border-teal-800/40 space-y-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] text-teal-300 block">Условия ПТП (прим. 5.2)</span>
+                    {isCipherLocked && (
+                      <span className="text-[9px] text-emerald-400 font-medium">открыто</span>
+                    )}
+                  </div>
                   <div className="grid grid-cols-3 gap-1">
                     {(['auto', 'A', 'B'] as const).map((m) => (
                       <button
                         key={m}
                         type="button"
-                        disabled={!isCipherEditable}
-                        onClick={() =>
-                          patchClimateMicro({
-                            basementOperatingConditionMode: m === 'auto' ? undefined : m,
-                          })
-                        }
-                        className={`py-1 rounded text-[10px] font-semibold border transition ${
-                          !isCipherEditable ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
-                        } ${
+                        data-testid={`task-ptp-opcond-${m}`}
+                        onClick={() => {
+                          if (!isCipherLicensed) {
+                            onRequireCipherLicense?.('Для смены условий эксплуатации ПТП активируйте ключ расчёта по шифру.');
+                            return;
+                          }
+                          const nextVal = m === 'auto' ? undefined : m;
+                          if (onUpdateOperatingConditions) {
+                            onUpdateOperatingConditions({ basementOperatingConditionMode: nextVal });
+                          } else {
+                            patchClimateMicro({ basementOperatingConditionMode: nextVal });
+                          }
+                        }}
+                        className={`py-1 rounded text-[10px] font-semibold border transition cursor-pointer ${
                           (draftOv.basementOperatingConditionMode ?? 'auto') === m
                             ? 'bg-teal-600 text-white border-teal-500'
                             : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
@@ -1692,7 +1772,9 @@ export const TaskCipherInput: React.FC<TaskCipherInputProps> = ({
                       </button>
                     ))}
                   </div>
-                  <span className="text-[9px] text-slate-500 block">λ утеплителя ПТП</span>
+                  <span className="text-[9px] text-slate-500 block">
+                    {isCipherLocked ? 'можно менять после расчёта' : 'λ утеплителя ПТП'}
+                  </span>
                 </div>
                 <div className="bg-slate-950/50 p-2.5 rounded-xl border border-cyan-800/40">
                   <span className="text-[10px] text-slate-400 block">Насыщ. пар Eв / eв</span>

@@ -2525,3 +2525,174 @@ test('Демо-вариант без ФИО/группы, порядок раз�
   assert.ok(!excelAllText.includes('11004224'), 'Excel не должен содержать номер группы автора в демо-варианте');
   assert.ok(!excelAllText.includes('СН 2.04.02-2020, табл. 5.1'), 'В Excel не должно оставаться ошибочной ссылки на табл. 5.1');
 });
+
+test('AutoCAD 2024 (.dwg AC1032) бинарный экспорт, round-trip DwgReader, слои, кириллица и DXF', async () => {
+  const { DwgReader } = await import('@node-projects/acad-ts');
+  const {
+    buildMoistureGraphDwgBuffer,
+    buildAllMoistureGraphsDwgBuffer,
+    buildMoistureGraphDxfBuffer,
+  } = await import('../export/autocadDwgExport');
+  const {
+    buildAutoCadCoordinates,
+    extractSurfaceProfilePoints,
+    DEFAULT_AUTOCAD_SETTINGS,
+  } = await import('./autocadExport');
+
+  const calc = calculateCoursework(PDF_REFERENCE_CIPHER);
+  const customSettings = { ...DEFAULT_AUTOCAD_SETTINGS, frameHeightMm: 360 };
+
+  for (const target of ['wall', 'roof_void', 'basement'] as const) {
+    const bytes = buildMoistureGraphDwgBuffer(calc, target, target === 'wall' ? customSettings : {});
+    assert.ok(bytes instanceof Uint8Array && bytes.byteLength > 2000, `DWG (${target}) должен быть непустым бинарным буфером`);
+
+    const header = new TextDecoder('ascii').decode(bytes.slice(0, 6));
+    assert.equal(header, 'AC1032', `DWG (${target}) должен иметь нативный заголовок AC1032 (AutoCAD 2018–2026 / 2024)`);
+
+    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    const roundTrip = DwgReader.readFromStream(ab);
+    const layerNames = new Set(Array.from(roundTrip.layers ?? []).map((l: { name: string }) => l.name));
+    for (const reqLayer of [
+      'Штриховка',
+      'Разрез_Слои',
+      'Сетка_Оси',
+      'Рамка',
+      'График_t',
+      'График_E_нас',
+      'График_e_парц',
+      'Размеры',
+      'Подписи',
+    ]) {
+      assert.ok(layerNames.has(reqLayer), `В DWG (${target}) отсутствует обязательный слой «${reqLayer}»`);
+    }
+
+    const entities = Array.from(roundTrip.entities ?? []) as Array<{
+      objectName?: string;
+      layer?: { name?: string };
+      value?: string;
+      vertices?: Array<{ location?: { x: number; y: number } }>;
+    }>;
+    const allTexts = entities
+      .map((e) => (typeof e.value === 'string' ? e.value : ''))
+      .filter(Boolean)
+      .join('\n');
+    assert.ok(
+      allTexts.includes('высота рамки = высота чертежа'),
+      `В DWG (${target}) должна быть кириллическая подпись «высота рамки = высота чертежа»`
+    );
+    assert.ok(allTexts.includes('#0,0'), `В DWG (${target}) должен быть маркер привязки #0,0`);
+
+    if (target === 'wall') {
+      const expected = buildAutoCadCoordinates(
+        extractSurfaceProfilePoints(calc.wall.crossSectionProfile),
+        customSettings
+      );
+      const tPoly = entities.find(
+        (e) =>
+          e.layer?.name === 'График_t' &&
+          Array.isArray(e.vertices) &&
+          e.vertices.length === expected.rows.length
+      );
+      assert.ok(tPoly, 'В DWG (wall) должна быть полилиния График_t с точным числом вершин');
+      const v0 = tPoly!.vertices![0].location!;
+      const vLast = tPoly!.vertices![tPoly!.vertices!.length - 1].location!;
+      assert.ok(Math.abs(v0.x - expected.rows[0].xMm) < 0.05, 'Первая вершина X должна совпадать с #0');
+      assert.ok(Math.abs(v0.y - expected.rows[0].yT) < 0.05, 'Первая вершина Y должна соответствовать H = 360 мм');
+      assert.ok(
+        Math.abs(vLast.x - expected.frameWidthMm) < 0.1,
+        'Последняя вершина X должна равняться ширине рамки W = Σδ'
+      );
+      assert.ok(allTexts.includes('H = 360 мм'), 'В DWG должна отражаться заданная высота рамки H = 360 мм');
+    }
+  }
+
+  // Все 3 графика в одном файле .dwg
+  const allBytes = buildAllMoistureGraphsDwgBuffer(calc, { wall: customSettings });
+  assert.equal(new TextDecoder('ascii').decode(allBytes.slice(0, 6)), 'AC1032');
+  const allAb = allBytes.buffer.slice(allBytes.byteOffset, allBytes.byteOffset + allBytes.byteLength) as ArrayBuffer;
+  const allDoc = DwgReader.readFromStream(allAb);
+  const allMTexts = Array.from((allDoc.entities ?? []) as Iterable<{ value?: string }>)
+    .map((e) => e.value || '')
+    .join('\n');
+  assert.ok(allMTexts.includes('Рис. 2.2') && allMTexts.includes('Рис. 5.3'), 'Общий DWG должен содержать все 3 графика');
+
+  // Резервный ASCII DXF (без лишних нулевых байтов в конце)
+  const dxfBytes = buildMoistureGraphDxfBuffer(calc, 'wall', customSettings);
+  assert.ok(dxfBytes.byteLength > 2000 && dxfBytes.byteLength < 1024 * 1024, 'DXF должен быть компактно обрезан');
+  const dxfText = new TextDecoder('utf-8').decode(dxfBytes);
+  assert.ok(dxfText.includes('SECTION') && dxfText.includes('ENTITIES') && dxfText.includes('EOF'), 'DXF должен иметь валидную структуру');
+});
+
+test('Улучшенная читаемость SVG-чертежей (halo-обводка, плитка бассейна, отсутствие NaN) и правила UI (Excel только мастер, условия А/Б открыты, инструкция)', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const {
+    generateWallDrawingSvg,
+    generateRoofDrawingSvg,
+    generateHollowCoreConversionDrawingSvg,
+    generateBasementSlabDrawingSvg,
+    generateBasementPlanZonesSvg,
+    generateWindowDrawingSvg,
+    generateBuildingAirflowDrawingSvg,
+    generateMoistureRegimeGraphSvg,
+  } = await import('../utils/shibekoDrawings');
+
+  const calc = calculateCoursework(PDF_REFERENCE_CIPHER);
+  const svgs = [
+    generateWallDrawingSvg(calc),
+    generateRoofDrawingSvg(calc),
+    generateHollowCoreConversionDrawingSvg(calc),
+    generateBasementSlabDrawingSvg(calc),
+    generateBasementPlanZonesSvg(calc),
+    generateWindowDrawingSvg(calc),
+    generateBuildingAirflowDrawingSvg(calc),
+    generateMoistureRegimeGraphSvg(calc, 'wall'),
+    generateMoistureRegimeGraphSvg(calc, 'roof'),
+    generateMoistureRegimeGraphSvg(calc, 'basement'),
+  ];
+  for (const svg of svgs) {
+    assert.ok(svg.startsWith('<svg') && svg.endsWith('</svg>'), 'Каждый чертёж должен быть валидным SVG');
+    assert.ok(!svg.includes('NaN'), 'В SVG-координатах не должно быть NaN');
+    assert.ok(svg.includes('paint-order: stroke'), 'SVG-чертежи должны содержать белую halo-обводку текста');
+  }
+
+  // В бассейне ПТП использует штриховку керамической плитки
+  const poolCalc = calculateCoursework({
+    ...PDF_REFERENCE_CIPHER,
+    buildingTypeId: 'wet_industrial',
+    basementCode: 'ПТП1',
+  });
+  const poolSlabSvg = generateBasementSlabDrawingSvg(poolCalc);
+  assert.ok(poolSlabSvg.includes('hatch-tile'), 'Для бассейна слой керамической плитки должен отрисовываться плиткой');
+
+  // Проверка исходников: Excel ограничен isMasterMode, условия эксплуатации открыты, инструкция обновлена
+  const root = process.cwd();
+  const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+  const taskSrc = fs.readFileSync(path.join(root, 'src/components/TaskCipherInput.tsx'), 'utf8');
+  const guideSrc = fs.readFileSync(path.join(root, 'src/components/InstructionModal.tsx'), 'utf8');
+
+  assert.ok(
+    appSrc.includes('onExportExcel={isMasterMode ? handleExportExcel : undefined}'),
+    'App.tsx должен передавать onExportExcel только при активной мастер-лицензии'
+  );
+  assert.ok(
+    appSrc.includes('onUpdateOperatingConditions={handleUpdateOperatingConditions}'),
+    'App.tsx должен передавать разблокированный обработчик условий эксплуатации'
+  );
+  assert.ok(
+    taskSrc.includes('data-testid="task-opcond-A"') &&
+      taskSrc.includes('task-ptp-opcond-${m}'),
+    'TaskCipherInput должен содержать разблокированные переключатели условий эксплуатации'
+  );
+  assert.ok(
+    guideSrc.includes('instruction-content-after_calc') &&
+      guideSrc.includes('AutoCAD 2024') &&
+      guideSrc.includes('.dwg') &&
+      guideSrc.includes('высота рамки H — это высота чертежа') &&
+      guideSrc.includes('Синькевич Владислав Андреевич') &&
+      guideSrc.includes('11004224') &&
+      guideSrc.includes('@w_e_r_t_y_1'),
+    'InstructionModal должен содержать раздел «После расчёта», руководство AutoCAD 2024 .dwg (высота рамки = высота чертежа) и контакты автора'
+  );
+});
+

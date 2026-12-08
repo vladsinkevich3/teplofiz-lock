@@ -36,7 +36,7 @@ interface HeaderProps {
   onOpenMaterialsCatalog?: () => void;
   onOpenOverridesEditor?: () => void;
   hasOverrides?: boolean;
-  onExportExcel: () => void;
+  onExportExcel?: () => void;
   onExportWord?: () => void;
   onExportPdf: () => void;
   onPrint: () => void;
@@ -395,30 +395,33 @@ export const Header: React.FC<HeaderProps> = ({
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-1">
                   Экспорт и печать
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    runAndClose(
-                      isCipherLicensed
-                        ? onExportExcel
-                        : () =>
-                            onRequireCipherLicense?.(
-                              'Скачивание расчетной книги Excel доступно после активации ключа расчёта по шифру.'
-                            )
-                    )
-                  }
-                  className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-medium bg-emerald-700 hover:bg-emerald-600 text-white shadow-sm transition cursor-pointer"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                    <span>Скачать Excel (.xlsx)</span>
-                  </span>
-                  {isExcelUnlocked ? (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200 shrink-0" />
-                  ) : (
-                    <Lock className="w-3.5 h-3.5 opacity-80 shrink-0" />
-                  )}
-                </button>
+                {onExportExcel && (
+                  <button
+                    type="button"
+                    data-testid="drawer-export-excel-btn"
+                    onClick={() =>
+                      runAndClose(
+                        isCipherLicensed
+                          ? onExportExcel
+                          : () =>
+                              onRequireCipherLicense?.(
+                                'Скачивание расчетной книги Excel доступно после активации мастер-лицензии.'
+                              )
+                      )
+                    }
+                    className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-medium bg-emerald-700 hover:bg-emerald-600 text-white shadow-sm transition cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                      <span>Скачать Excel (.xlsx)</span>
+                    </span>
+                    {isExcelUnlocked ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-200 shrink-0" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 opacity-80 shrink-0" />
+                    )}
+                  </button>
+                )}
 
                 {onExportWord && (
                   <button

@@ -844,6 +844,59 @@ export default function App() {
     });
   };
 
+  // Смена условий эксплуатации (Авто / А / Б и ПТП А/Б) — разрешена в том числе ПОСЛЕ нажатия «Рассчитать»
+  const handleUpdateOperatingConditions = (patch: {
+    operatingConditionMode?: 'auto' | 'A' | 'B';
+    operatingConditionOverride?: 'A' | 'B' | undefined;
+    basementOperatingConditionMode?: 'A' | 'B' | undefined;
+  }) => {
+    if (!effectiveCipherLicensed) {
+      requireCipherLicense('Для смены условий эксплуатации активируйте ключ расчёта по шифру.');
+      return;
+    }
+    const applyPatch = (c: DecodedCipher): DecodedCipher => {
+      const nextOverrides = { ...c.overrides };
+      if ('operatingConditionMode' in patch) {
+        nextOverrides.operatingConditionMode = patch.operatingConditionMode;
+      }
+      if ('operatingConditionOverride' in patch) {
+        nextOverrides.operatingConditionOverride = patch.operatingConditionOverride;
+      }
+      if ('basementOperatingConditionMode' in patch) {
+        nextOverrides.basementOperatingConditionMode = patch.basementOperatingConditionMode;
+      }
+      return { ...c, overrides: nextOverrides };
+    };
+    setDraftCipher((prev) => applyPatch(prev));
+    if ('basementOperatingConditionMode' in patch) {
+      setBasementDraftOverrides((prev) => ({
+        ...prev,
+        basementOperatingConditionMode: patch.basementOperatingConditionMode,
+      }));
+    }
+    if (isUnrestricted || isCipherLocked) {
+      setCipher((prev) => {
+        const updated = applyPatch(prev);
+        if (!isUnrestricted && isCipherLocked && !isApplyingRemoteRef.current) {
+          lockCalculation('cipher', updated, updated.rawCipher);
+          void syncLockToCloud('cipher', updated, updated.rawCipher, false);
+        }
+        if (
+          'basementOperatingConditionMode' in patch &&
+          !isUnrestricted &&
+          isBasementLocked &&
+          !isApplyingRemoteRef.current
+        ) {
+          const bOv = extractBasementOverrides(updated.overrides);
+          const preview = formatBasementPreview(bOv);
+          lockCalculation('basement', bOv, preview);
+          void syncLockToCloud('basement', bOv, preview, false);
+        }
+        return updated;
+      });
+    }
+  };
+
   // Изменение подвала (по отдельному ключу 'basement') — используется после фиксации для разрешённых полей (δут, пароизоляция, длины контуров, подача/обратка)
   const handleBasementCipherChange = (newCipher: DecodedCipher) => {
     if (!effectiveBasementLicensed) {
@@ -1023,19 +1076,13 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [activeTab]);
 
-  // Запрос пароля перед экспортом в Excel (.xlsx) — для мастер-лицензии и админ-режима сразу без пароля
+  // Экспорт в Excel (.xlsx) доступен строго при активации мастер-лицензии
   const handleExportExcel = () => {
-    if (isExcelLicensed) {
-      void handleConfirmedExportExcel();
+    if (!isMasterMode) {
+      showToast('Экспорт в Excel (.xlsx) доступен только при активации мастер-лицензии.');
       return;
     }
-    if (!effectiveCipherLicensed) {
-      requireCipherLicense(
-        'Скачивание расчетной книги Excel доступно после активации ключа расчёта по шифру.'
-      );
-      return;
-    }
-    setPasswordModalTarget('excel');
+    void handleConfirmedExportExcel();
   };
 
   // Экспорт в автономную книгу Excel (.xlsx с живыми формулами) после подтверждения пароля
@@ -1296,7 +1343,7 @@ export default function App() {
         onOpenMaterialsCatalog={() => setIsMaterialsCatalogOpen(true)}
         onOpenOverridesEditor={() => setIsOverridesEditorOpen(true)}
         hasOverrides={hasOverrides}
-        onExportExcel={handleExportExcel}
+        onExportExcel={isMasterMode ? handleExportExcel : undefined}
         onExportWord={handleExportWord}
         onExportPdf={handleExportPdf}
         onPrint={handlePrint}
@@ -1452,9 +1499,10 @@ export default function App() {
             onCommitCipher={handleCommitCipher}
             onResetDraftCipher={handleResetDraftCipher}
             onUpdateStudentInfo={handleUpdateStudentInfo}
+            onUpdateOperatingConditions={handleUpdateOperatingConditions}
             isCipherLocked={effectiveCipherLocked}
             onOpenOverridesEditor={() => setIsOverridesEditorOpen(true)}
-            onExportExcel={handleExportExcel}
+            onExportExcel={isMasterMode ? handleExportExcel : undefined}
             onExportWord={handleExportWord}
             isCipherLicensed={effectiveCipherLicensed}
             isBasementLicensed={effectiveBasementLicensed}
@@ -1539,7 +1587,7 @@ export default function App() {
         {activeTab === 'autocad' && (
           <AutoCadCalculator
             calc={calculation}
-            onExportExcel={handleExportExcel}
+            onExportExcel={isMasterMode ? handleExportExcel : undefined}
             initialTarget={autoCadTarget}
             onTargetChange={setAutoCadTarget}
           />
@@ -1551,7 +1599,7 @@ export default function App() {
             onPrint={handlePrint}
             onExportPdf={handleExportPdf}
             onExportWord={handleExportWord}
-            onExportExcel={handleExportExcel}
+            onExportExcel={isMasterMode ? handleExportExcel : undefined}
             isWordLicensed={isWordLicensed}
           />
         )}
