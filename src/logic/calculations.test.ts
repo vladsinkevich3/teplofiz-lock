@@ -138,10 +138,10 @@ test('Расчет эталонного варианта (Гродно, С11-П3
   assert.equal(roofWithManualVb.roof.moistureCondensationRisk, false);
   assert.equal(roofWithManualVb.roof.isCompliant, true);
 
-  // 5. Подполье ПТП10
+  // 5. Подполье ПТП10 (по умолчанию по примеру отчета: α_п = 11,0 гладкое ж/б, α_в.цок = 8,7, α_н.цок = 23,0)
   assert.equal(result.basement.delta_insulation_adopted, 0);
-  assert.equal(result.basement.alpha_n, 17.0);
-  assert.equal(result.basement.alpha_v_plinth, 17.0);
+  assert.equal(result.basement.alpha_n, 11.0);
+  assert.equal(result.basement.alpha_v_plinth, 8.7);
   assert.equal(result.basement.alpha_n_plinth, 23.0);
   assert.equal(result.basement.R_required, 0.75);
   assert.ok(result.basement.R_ptp >= 0.75);
@@ -1353,7 +1353,7 @@ test('Генерация 6 чертежей Шибеко (SVG) и экспорт
   assert.ok(winSvg.includes(calcSp.window.windowDef.id));
   assert.ok(bldgSvg.includes('H ='));
 
-  // 2. Word (.docx) содержит таблицы СП К.1, формулы (4.2а), (4.9а), (4.9б), R_без.ут, τ_в^НС, τ_в^НСП и НЕ содержит Приложение О Шибеко
+  // 2. Word (.docx) содержит таблицы СП К.1, формулы (5.2), (5.9), (5.10), R_без.ут, τ_в^НС, τ_в^НСП и НЕ содержит Приложение О Шибеко
   const docxSp = await buildCourseworkDocxBuffer(calcSp);
   assert.ok(docxSp.byteLength > 10000);
   const zipSp = await JSZip.loadAsync(docxSp);
@@ -1361,10 +1361,10 @@ test('Генерация 6 чертежей Шибеко (SVG) и экспорт
   assert.ok(xmlSp.includes('СП 2.04.01-2020'), 'Word должен ссылаться на СП 2.04.01-2020');
   assert.ok(xmlSp.includes('4 зонам'), 'Word должен содержать таблицу 4 зон пола');
   assert.ok(xmlSp.includes('инженерных сетей'), 'Word должен содержать таблицу инженерных сетей');
-  assert.ok(xmlSp.includes('Полное уравнение теплового баланса'), 'Word должен содержать полное уравнение баланса');
+  assert.ok(xmlSp.includes('уравнение теплового баланса'), 'Word должен содержать полное уравнение баланса');
   assert.ok(xmlSp.includes('R_без.ут') || xmlSp.includes('без ут'), 'Word должен содержать R_без.ут');
-  assert.ok(xmlSp.includes('(4.2а)'), 'Word должен содержать нумерацию формулы (4.2а)');
-  assert.ok(xmlSp.includes('(4.9а)') && xmlSp.includes('(4.9б)'), 'Word должен содержать проверки цоколя (4.9а) и (4.9б)');
+  assert.ok(xmlSp.includes('(5.2)'), 'Word должен содержать нумерацию формулы баланса (5.2)');
+  assert.ok(xmlSp.includes('(5.9)') && xmlSp.includes('(5.10)'), 'Word должен содержать проверки цоколя (5.9) и (5.10)');
   assert.ok(xmlSp.includes('τ_в^НС') || (xmlSp.includes('НС') && xmlSp.includes('НСП')), 'Word должен содержать проверки τ_в^НС и τ_в^НСП');
   assert.ok(!xmlSp.includes('Приложение О Шибеко'), 'Word НЕ должен содержать таблицу Приложения О Шибеко');
 });
@@ -1738,7 +1738,7 @@ test('Отсутствие «Эталон Гродно», графики t/E/e (
   assert.ok(docXml.includes('<m:oMath'), 'Word-документ должен содержать нативные OMML-уравнения');
   assert.ok(docXml.includes('(2.t1)') && docXml.includes('(2.e1)'), 'В Word должны быть пошаговые формулы t1/e1 для стены');
   assert.ok(docXml.includes('(3.t1)') && docXml.includes('(3.e1)'), 'В Word должны быть пошаговые формулы t1/e1 для покрытия');
-  assert.ok(docXml.includes('(4.t1)') && docXml.includes('(4.e1)'), 'В Word должны быть пошаговые формулы t1/e1 для подвала');
+  assert.ok(docXml.includes('(5.t1)') && docXml.includes('(5.e1)'), 'В Word должны быть пошаговые формулы t1/e1 для подвала (Раздел 5)');
   assert.ok(!docXml.includes('по ребрам') && !docXml.includes('τ_в.ребро'), 'В разделе покрытия Word не должно быть сечения по ребрам');
 });
 
@@ -2163,15 +2163,15 @@ test('ПТП: выбор α_п (11 гладкое / 17 ребристое), те
   assert.ok(baseSmooth.basement.alpha_n_label.includes('гладкое'));
   assert.ok(baseRibbed.basement.alpha_n_label.includes('ребристое'));
 
-  // 2. Проверка чертежей ПТП (Рис. 4.1 и Рис. 4.2) — правильные α на схеме
+  // 2. Проверка чертежей ПТП (Рис. 5.1 и Рис. 5.2) — правильные α на схеме
   const slabSvg17 = generateBasementSlabDrawingSvg(baseRibbed);
   const planSvg17 = generateBasementPlanZonesSvg(baseRibbed);
-  assert.ok(slabSvg17.includes('αп = 17,0'), 'Рис. 4.1 должен отображать αп = 17,0');
-  assert.ok(slabSvg17.includes('αв.п = 8,7'), 'Рис. 4.1 должен отображать αв.п = 8,7');
-  assert.ok(planSvg17.includes('αн.цок = 23,0'), 'Рис. 4.2 должен отображать αн.цок = 23,0 снаружи цоколя');
-  assert.ok(planSvg17.includes('αв.цок = 17,0'), 'Рис. 4.2 должен отображать αв.цок = 17,0 изнутри цоколя');
-  assert.ok(planSvg17.includes('αп = 17'), 'Рис. 4.2 должен отображать αп = 17 в подполье');
-  assert.ok(planSvg17.includes('не 23'), 'Рис. 4.2 должен напоминать, что для ПТП не используется 23');
+  assert.ok(slabSvg17.includes('αп = 17,0'), 'Рис. 5.1 должен отображать αп = 17,0');
+  assert.ok(slabSvg17.includes('αв.п = 8,7'), 'Рис. 5.1 должен отображать αв.п = 8,7');
+  assert.ok(planSvg17.includes('αн.цок = 23,0'), 'Рис. 5.2 должен отображать αн.цок = 23,0 снаружи цоколя');
+  assert.ok(planSvg17.includes('αв.цок = 8,7'), 'Рис. 5.2 должен отображать αв.цок = 8,7 по умолчанию изнутри цоколя');
+  assert.ok(planSvg17.includes('αп = 17'), 'Рис. 5.2 должен отображать αп = 17 в подполье');
+  assert.ok(planSvg17.includes('не 23'), 'Рис. 5.2 должен напоминать, что для ПТП не используется 23');
 
   // 3. Теплый подвал: расчет R_тр.факт, δ_ут.факт и возможность уменьшения утеплителя до 20 мм и 0 мм
   assert.equal(baseSmooth.basement.isBasementWarm, true, 'При t_п > t_п.мин = 5 °C подвал теплый');
@@ -2263,7 +2263,7 @@ test('ПТП: выбор α_п (11 гладкое / 17 ребристое), те
   const wsPtp20 = wb20.getWorksheet('Подполье_ПТП')!;
   assert.equal(wsPtp20.getCell('C15').value, 0.02, 'При ручной толщине утеплителя 20 мм ячейка C15 должна хранить 0.02');
   assert.equal(wsPtp20.getCell('F16').value, 11, 'Ячейка F16 должна хранить заданное α_п = 11');
-  assert.equal(wsPtp20.getCell('F19').value, 17, 'Ячейка F19 должна хранить α_в.цок по умолчанию = 17');
+  assert.equal(wsPtp20.getCell('F19').value, 8.7, 'Ячейка F19 должна хранить α_в.цок по умолчанию = 8.7');
   assert.ok(wsPtp20.getCell('F20').value && typeof wsPtp20.getCell('F20').value === 'object', 'F20 должна содержать формулу R_тр.факт');
   assert.ok(wsPtp20.getCell('F21').value && typeof wsPtp20.getCell('F21').value === 'object', 'F21 должна содержать формулу δ_ут.факт');
   assert.ok(wsPtp20.getCell('F22').value && typeof wsPtp20.getCell('F22').value === 'object', 'F22 должна содержать формулу e_п');
@@ -2278,7 +2278,7 @@ test('ПТП: выбор α_п (11 гладкое / 17 ребристое), те
   assert.ok(plainWord20.includes('конденсация исключена') && plainWord20.includes('E(τ_в^НС)'), 'В Word должна присутствовать проверка давления E(τ_в^НС) > e_п');
 });
 
-test('Раздельные α_в и α_н по разделам (Стена, Покрытие, ПТП=17, Цоколь 17/23), формулы R_цок и τ_н^НС, синхронизация SVG/Word/Excel', async () => {
+test('Раздельные α_в и α_н по разделам (по умолчанию ПТП=11, Цоколь 8,7/23 и ручной override=17), формулы R_цок и τ_н^НС, синхронизация SVG/Word/Excel', async () => {
   const calc = calculateCoursework({
     ...parseTaskCipher('Административное – Г27 – 9 – С8 – П12 – ПТП2 – У10 – О18'),
     overrides: {
@@ -2299,13 +2299,28 @@ test('Раздельные α_в и α_н по разделам (Стена, П�
   assert.equal(calc.roof.alpha_v, 9.0);
   assert.equal(calc.roof.alpha_n, 25);
 
-  // Подполье и цоколь: ПТП = 17, цоколь изнутри = 17, цоколь снаружи = 21
-  assert.equal(calc.basement.alpha_n, 17);
-  assert.equal(calc.basement.alpha_v_plinth, 17);
+  // Подполье и цоколь по умолчанию по примеру отчета: ПТП = 11, цоколь изнутри = 8.7, цоколь снаружи = 21
+  assert.equal(calc.basement.alpha_n, 11);
+  assert.equal(calc.basement.alpha_v_plinth, 8.7);
   assert.equal(calc.basement.alpha_n_plinth, 21);
   assert.ok(calc.basement.thermalBalance.R_plinth_symbolic.includes('α_в.цок') && calc.basement.thermalBalance.R_plinth_symbolic.includes('α_н.цок'));
-  assert.ok(calc.basement.thermalBalance.R_plinth_substituted.includes('1/17') && calc.basement.thermalBalance.R_plinth_substituted.includes('1/21'));
+  assert.ok(calc.basement.thermalBalance.R_plinth_substituted.includes('1/8.7') || calc.basement.thermalBalance.R_plinth_substituted.includes('1/8,7'));
+  assert.ok(calc.basement.thermalBalance.R_plinth_substituted.includes('1/21'));
   assert.ok(calc.basement.thermalBalance.tau_n_plinth_above_symbolic.includes('α_н.цок'));
+
+  // Явный override α_п = 17 и α_в.цок = 17 продолжает работать
+  const calcOverride17 = calculateCoursework({
+    ...parseTaskCipher('Административное – Г27 – 9 – С8 – П12 – ПТП2 – У10 – О18'),
+    overrides: {
+      alpha_n_basement: 17,
+      alpha_v_plinth_basement: 17,
+      alpha_n_plinth_basement: 21,
+      basementPlan: { R_plinth: 1.0 },
+    },
+  });
+  assert.equal(calcOverride17.basement.alpha_n, 17);
+  assert.equal(calcOverride17.basement.alpha_v_plinth, 17);
+  assert.ok(calcOverride17.basement.thermalBalance.R_plinth_substituted.includes('1/17'));
 
   // Проверка SVG (стена, покрытие, план цоколя)
   const wallSvg = generateWallDrawingSvg(calc);
@@ -2313,7 +2328,7 @@ test('Раздельные α_в и α_н по разделам (Стена, П�
   const planSvg = generateBasementPlanZonesSvg(calc);
   assert.ok(wallSvg.includes('αв = 8,5') && wallSvg.includes('αн = 20,0'));
   assert.ok(roofSvg.includes('αв = 9,0') && roofSvg.includes('αн = 25,0'));
-  assert.ok(planSvg.includes('αв.цок = 17,0') && planSvg.includes('αн.цок = 21,0'));
+  assert.ok(planSvg.includes('αв.цок = 8,7') && planSvg.includes('αн.цок = 21,0'));
 
   // Проверка Excel
   const wb = await buildCourseworkWorkbook(calc);
@@ -2324,8 +2339,8 @@ test('Раздельные α_в и α_н по разделам (Стена, П�
   assert.equal(wsSummary.getCell('C35').value, 20, 'Ввод_и_Итоги!C35 должна отражать alpha_n_wall = 20');
   assert.equal(wsRoof.getCell('L5').value, 9.0, 'Покрытие_Расчет!L5 должна отражать alpha_v_roof = 9.0');
   assert.equal(wsRoof.getCell('L6').value, 25, 'Покрытие_Расчет!L6 должна отражать alpha_n_roof = 25');
-  assert.equal(wsPtp.getCell('F16').value, 17, 'Подполье_ПТП!F16 по умолчанию = 17');
-  assert.equal(wsPtp.getCell('F19').value, 17, 'Подполье_ПТП!F19 по умолчанию = 17');
+  assert.equal(wsPtp.getCell('F16').value, 11, 'Подполье_ПТП!F16 по умолчанию = 11');
+  assert.equal(wsPtp.getCell('F19').value, 8.7, 'Подполье_ПТП!F19 по умолчанию = 8.7');
 
   // Проверка Word
   const docxBuf = await buildCourseworkDocxBuffer(calc);
@@ -2333,7 +2348,11 @@ test('Раздельные α_в и α_н по разделам (Стена, П�
   const docXml = await zip.file('word/document.xml')!.async('string');
   const plainWord = docXml.replace(/<[^>]+>/g, '');
   assert.ok(plainWord.includes('Rцок') && plainWord.includes('τнНС'), 'В Word должны выводиться формулы R_цок и τ_н^НС');
-  assert.ok(plainWord.includes('α_в.цок = 17') && plainWord.includes('α_н.цок = 21'), 'В Word должны выводиться α_в.цок = 17 и α_н.цок = 21');
+  assert.ok(
+    (plainWord.includes('α_в.цок = 8,7') || plainWord.includes('α_в.цок = 8.7')) &&
+      plainWord.includes('α_н.цок = 21'),
+    'В Word должны выводиться α_в.цок = 8,7 и α_н.цок = 21'
+  );
 });
 
 test('Исправление толщины утеплителя: обнуление отрицательной δ_ут (Стена/Покрытие/ПТП), удаление F13 из R_без_ут покрытия и λ_ут в режиме влажности стены', async () => {
@@ -2388,6 +2407,121 @@ test('Исправление толщины утеплителя: обнулен
   assert.ok(ptpC15Formula.includes('C14<=0,0'), 'Подполье_ПТП!C15 должна обнуляться при C14<=0');
 });
 
+test('Бассейн (ПТП): автозамена линолеума на керамическую плитку 12 мм (λ=0,81, μ=0,012), переключение и правка после расчёта', async () => {
+  const poolCipher = parseTaskCipher('Бассейн – Г27 – 3 – С11 – П3 – ПТП15 – У11 – О5');
+  const calcAuto = calculateCoursework(poolCipher);
 
+  assert.equal(calcAuto.basement.floorCovering.isPoolBuilding, true);
+  assert.equal(calcAuto.basement.floorCovering.hasLinoleum, true);
+  assert.equal(calcAuto.basement.floorCovering.isApplied, true);
+  assert.equal(calcAuto.basement.floorCovering.isAutoApplied, true);
+  assert.equal(calcAuto.basement.floorCovering.tileThicknessMm, 12);
+  assert.equal(calcAuto.basement.floorCovering.tileLambda, 0.81);
+  assert.equal(calcAuto.basement.floorCovering.tileMu, 0.012);
 
+  const tileLayer = calcAuto.basement.layers.find((l) => l.name === 'Плитка керамическая');
+  assert.ok(tileLayer, 'В слоях ПТП бассейна должна появиться Плитка керамическая');
+  assert.equal(tileLayer!.thickness, 0.012);
+  assert.equal(tileLayer!.lambda, 0.81);
+  assert.equal(tileLayer!.mu, 0.012);
+  assert.equal(tileLayer!.density, 2000);
 
+  // Все слои ПТП имеют корректную положительную плотность ρ для Таблицы 5.1
+  for (const layer of calcAuto.basement.layers) {
+    assert.ok(
+      typeof layer.density === 'number' && Number.isFinite(layer.density) && layer.density > 0,
+      `Слой ПТП «${layer.name}» должен иметь положительную плотность, получено: ${layer.density}`
+    );
+  }
+
+  // Переключение обратно на линолеум
+  const calcLin = calculateCoursework({
+    ...poolCipher,
+    overrides: {
+      basementFloorCovering: 'linoleum',
+    },
+  });
+  assert.equal(calcLin.basement.floorCovering.isApplied, false);
+  assert.ok(
+    calcLin.basement.layers.some((l) => l.name.toLowerCase().includes('линолеум')),
+    'В режиме linoleum должен восстанавливаться исходный линолеум'
+  );
+
+  // Пользовательские δ=15 мм, λ=0.90, μ=0.015 обновляют расчёт
+  const calcCustomTile = calculateCoursework({
+    ...poolCipher,
+    overrides: {
+      basementFloorCovering: 'ceramic_tile',
+      basementTileThicknessMm: 15,
+      basementTileLambda: 0.9,
+      basementTileMu: 0.015,
+    },
+  });
+  const customTileLayer = calcCustomTile.basement.layers.find((l) => l.name === 'Плитка керамическая')!;
+  assert.equal(customTileLayer.thickness, 0.015);
+  assert.equal(customTileLayer.lambda, 0.9);
+  assert.equal(customTileLayer.mu, 0.015);
+  assert.notEqual(calcCustomTile.basement.R_without_insulation, calcAuto.basement.R_without_insulation);
+
+  // preserveLockedBasementOverrides сохраняет параметры покрытия после фиксации расчёта подвала
+  const { preserveLockedBasementOverrides } = await import('../components/BasementCalculator');
+  const lockedPrev = {
+    basementPlan: { balanceMode: 'sp_k1' as const, cornerHeights: { tl: 1.2, tr: 1.2, br: 1.2, bl: 1.2 } },
+    basementFloorCovering: 'ceramic_tile' as const,
+    basementTileThicknessMm: 12,
+    basementTileLambda: 0.81,
+    basementTileMu: 0.012,
+  };
+  const nextAfterEdit = {
+    ...lockedPrev,
+    basementTileThicknessMm: 18,
+    basementTileLambda: 0.95,
+    basementTileMu: 0.014,
+  };
+  const preserved = preserveLockedBasementOverrides(lockedPrev, nextAfterEdit);
+  assert.equal(preserved?.basementFloorCovering, 'ceramic_tile');
+  assert.equal(preserved?.basementTileThicknessMm, 18);
+  assert.equal(preserved?.basementTileLambda, 0.95);
+  assert.equal(preserved?.basementTileMu, 0.014);
+});
+
+test('Демо-вариант без ФИО/группы, порядок разделов Word (4=Окна, 5=Подвал 5.1–5.5), табл. 7.1 и галерея чертежей', async () => {
+  // 1. В демо-варианте пустые ФИО и группа
+  assert.equal(PDF_REFERENCE_CIPHER.studentName, '');
+  assert.equal(PDF_REFERENCE_CIPHER.groupName, '');
+
+  const demoCalc = calculateCoursework(PDF_REFERENCE_CIPHER);
+
+  // 2. Word не содержит Синькевич / 11004224, содержит СОДЕРЖАНИЕ, табл. 7.1 и правильный порядок разделов
+  const docxBuf = await buildCourseworkDocxBuffer(demoCalc);
+  const zip = await JSZip.loadAsync(docxBuf);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const plain = xml.replace(/<[^>]+>/g, '');
+
+  assert.ok(!plain.includes('Синькевич'), 'Word для пустого демо-варианта не должен содержать фамилию автора');
+  assert.ok(!plain.includes('11004224'), 'Word для пустого демо-варианта не должен содержать номер группы автора');
+  assert.ok(plain.includes('СОДЕРЖАНИЕ'), 'Word должен содержать раздел СОДЕРЖАНИЕ');
+  assert.ok(plain.includes('табл. 7.1 СН 2.04.02-2020'), 'Word должен ссылаться на табл. 7.1 СН 2.04.02-2020');
+  assert.ok(plain.includes('5.1. Тепловой баланс'), 'Word должен содержать подраздел 5.1');
+  assert.ok(plain.includes('5.2. Определение температуры воздуха'), 'Word должен содержать подраздел 5.2');
+  assert.ok(plain.includes('5.3. Расчет фактического значения'), 'Word должен содержать подраздел 5.3');
+  assert.ok(plain.includes('5.4. Расчет тепловлажностного режима'), 'Word должен содержать подраздел 5.4');
+  assert.ok(plain.includes('5.5. Проверка отсутствия конденсата'), 'Word должен содержать подраздел 5.5');
+
+  const idxSec4 = plain.lastIndexOf('4. ТЕПЛОТЕХНИЧЕСКИЙ РАСЧЕТ ОКОННОГО ЗАПОЛНЕНИЯ');
+  const idxSec5 = plain.lastIndexOf('5. ТЕПЛОТЕХНИЧЕСКИЙ РАСЧЕТ ПОДВАЛА');
+  assert.ok(idxSec4 > 0 && idxSec5 > 0, 'Word должен содержать заголовки разделов 4 и 5');
+  assert.ok(idxSec4 < idxSec5, 'Раздел 4 (Окна) должен располагаться перед Разделом 5 (Подвал)');
+
+  // 3. Excel не содержит Синькевич / 11004224 при пустых studentName/groupName
+  const xlsxBuf = await buildCourseworkXlsxBuffer(demoCalc);
+  const xZip = await JSZip.loadAsync(xlsxBuf);
+  const sheetFiles = Object.keys(xZip.files).filter((f) => f.endsWith('.xml'));
+  let excelAllText = '';
+  for (const sf of sheetFiles) {
+    excelAllText += await xZip.file(sf)!.async('string');
+  }
+  assert.ok(!excelAllText.includes('Синькевич'), 'Excel не должен содержать фамилию автора в демо-варианте');
+  assert.ok(!excelAllText.includes('11004224'), 'Excel не должен содержать номер группы автора в демо-варианте');
+  assert.ok(!excelAllText.includes('СН 2.04.02-2020, табл. 5.1'), 'В Excel не должно оставаться ошибочной ссылки на табл. 5.1');
+});

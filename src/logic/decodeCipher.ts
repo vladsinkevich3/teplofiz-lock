@@ -197,6 +197,11 @@ export interface CalculationOverrides {
   n_basement?: number;
   basement_t_p_min?: number; // Минимально допустимая температура воздуха в техподполье t_п.мин, °C (по умолч. 5.0)
   basementROverride?: number; // Прямое ручное переопределение фактического сопротивления перекрытия R_пер (R_ПТП), м²·°C/Вт
+  // Замена покрытия пола ПТП (линолеум → керамическая плитка в бассейне/влажных помещениях, редактируется и после расчета)
+  basementFloorCovering?: 'auto' | 'ceramic_tile' | 'linoleum';
+  basementTileThicknessMm?: number; // Толщина керамической плитки δ, мм (по умолч. 12)
+  basementTileLambda?: number; // Теплопроводность плитки λ, Вт/(м·°C) (по умолч. 0.81)
+  basementTileMu?: number; // Паропроницаемость плитки μ, мг/(м·ч·Па) (по умолч. 0.012)
   alpha_v?: number;
   alpha_v_wall?: number;
   alpha_v_roof?: number;
@@ -296,8 +301,8 @@ export const PDF_REFERENCE_CIPHER: DecodedCipher = {
   insulationCode: 'У40',
   windowCode: 'О18',
   gradebookLastDigit: 4,
-  studentName: 'Синькевич В. А.',
-  groupName: '11004224',
+  studentName: '',
+  groupName: '',
   academicYear: '2025/2026',
   overrides: {
     roofCrossSectionMode: 'void',

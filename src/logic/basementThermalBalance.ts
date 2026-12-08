@@ -603,8 +603,8 @@ export function calculateBasementThermalBalance(params: {
   const balanceReducedEquation = `${fN(balanceDenominatorExact, 2)} · tп = ${fN(balanceNumeratorExact, 2)}  ⇒  tп = ${fN(balanceNumeratorExact, 2)} / ${fN(balanceDenominatorExact, 2)} = ${fN(t_p_calculated, 2)} °C`;
 
   // Проверка конденсации на внутренней поверхности надземной (τ_в^НС) и подземной (τ_в^НСП) частей цоколя
-  // По схеме техподполья: α_в.цок = 17,0 Вт/(м²·°C), α_н.цок = 23,0 Вт/(м²·°C)
-  const alpha_v_plinth = Math.max(1, Number(params.alpha_v_plinth ?? 17.0));
+  // По примеру курсовой работы (табл. 6.4 СП 2.04.01-2020): α_в.цок = 8,7 Вт/(м²·°C), α_н.цок = 23,0 Вт/(м²·°C)
+  const alpha_v_plinth = Math.max(1, Number(params.alpha_v_plinth ?? 8.7));
   const alpha_n_plinth = Math.max(1, Number(params.alpha_n_plinth ?? 23.0));
   const R_plinth_wall = +Math.max(0, R_plinth - 1 / alpha_v_plinth - 1 / alpha_n_plinth).toFixed(3);
   const R_plinth_symbolic = 'R_цок = 1/α_в.цок + R_ст.цок + 1/α_н.цок';

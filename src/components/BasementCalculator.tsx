@@ -43,6 +43,10 @@ export const BASEMENT_OVERRIDE_KEYS: (keyof CalculationOverrides)[] = [
   'n_basement',
   'basement_t_p_min',
   'basementROverride',
+  'basementFloorCovering',
+  'basementTileThicknessMm',
+  'basementTileLambda',
+  'basementTileMu',
   'alpha_v_basement',
   'alpha_n_basement',
   'alpha_v_plinth_basement',
@@ -211,6 +215,14 @@ export const BasementCalculator: React.FC<BasementCalculatorProps> = ({
   const inputAlphaN = activeOv.alpha_n_basement ?? alphaNCrawl;
   const inputN = activeOv.n_basement ?? basement.n_crawl_space;
   const inputDtNorm = activeOv.delta_t_norm_basement ?? basement.delta_t_norm_sanitary;
+  const inputFloorCoveringMode: 'auto' | 'ceramic_tile' | 'linoleum' =
+    activeOv.basementFloorCovering ?? basement.floorCovering.mode;
+  const inputTileThicknessMm =
+    activeOv.basementTileThicknessMm ?? basement.floorCovering.tileThicknessMm;
+  const inputTileLambda =
+    activeOv.basementTileLambda ?? basement.floorCovering.tileLambda;
+  const inputTileMu =
+    activeOv.basementTileMu ?? basement.floorCovering.tileMu;
 
   const inputDimMode = draftPlan?.dimensionInputMode ?? tb.dimensionInputMode;
   const inputFloorArea = draftPlan?.floorArea ?? tb.floorArea;
@@ -1177,8 +1189,8 @@ export const BasementCalculator: React.FC<BasementCalculatorProps> = ({
 
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   {[
-                    [17, '17 (схема / ребристое)'],
                     [11, '11 (гладкое ж/б)'],
+                    [17, '17 (схема / ребристое)'],
                     [12, '12 (СП табл. 6.4)'],
                   ].map(([val, lbl]) => (
                     <button
@@ -2526,10 +2538,189 @@ export const BasementCalculator: React.FC<BasementCalculatorProps> = ({
 
       {/* Слои перекрытия над техподпольем */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
-        <h3 className="text-base font-semibold text-white flex items-center space-x-2">
-          <Layers className="w-5 h-5 text-teal-400" />
-          <span>Послойная структура перекрытия над техподпольем ({basement.construction.id})</span>
-        </h3>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <h3 className="text-base font-semibold text-white flex items-center space-x-2">
+            <Layers className="w-5 h-5 text-teal-400" />
+            <span>Послойная структура перекрытия над техподпольем ({basement.construction.id})</span>
+          </h3>
+          {basement.floorCovering.isApplied && (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-teal-500/15 text-teal-300 border border-teal-500/35">
+              Плитка керамическая {basement.floorCovering.tileThicknessMm} мм (λ = {basement.floorCovering.tileLambda}, μ = {basement.floorCovering.tileMu})
+            </span>
+          )}
+        </div>
+
+        {/* Управление покрытием пола ПТП (замена линолеума на керамическую плитку — доступно и после расчёта) */}
+        {(basement.floorCovering.hasLinoleum ||
+          basement.floorCovering.isPoolBuilding ||
+          inputFloorCoveringMode !== 'auto') && (
+          <div
+            data-testid="basement-floor-covering-card"
+            className="rounded-xl border border-teal-500/30 bg-slate-950/70 p-4 space-y-3"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-semibold text-teal-200">
+                    Верхнее покрытие пола ПТП (бассейн / влажное помещение)
+                  </span>
+                  {isBasementLocked && (
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      Можно менять после расчёта
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  {basement.floorCovering.hasLinoleum
+                    ? 'В бассейне (влажное здание) линолеум автоматически заменяется на керамическую плитку 12 мм (λ = 0,81 Вт/(м·°C), μ = 0,012 мг/(м·ч·Па)). Параметры можно изменить в любой момент.'
+                    : 'В выбранной конструкции ПТП линолеума нет; при необходимости можно заменить верхний отделочный слой на керамическую плитку.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={!isGeneralEditable}
+                onClick={() =>
+                  applyBasementOverrideUpdate(
+                    (prev) => ({
+                      ...prev,
+                      basementFloorCovering: undefined,
+                      basementTileThicknessMm: undefined,
+                      basementTileLambda: undefined,
+                      basementTileMu: undefined,
+                    }),
+                    true
+                  )
+                }
+                className="self-start lg:self-auto inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Сбросить (12 мм / 0,81 / 0,012)</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  [
+                    'auto',
+                    basement.floorCovering.isPoolBuilding && basement.floorCovering.hasLinoleum
+                      ? 'Авто (бассейн → плитка)'
+                      : 'Авто (по типу здания)',
+                  ],
+                  ['ceramic_tile', 'Керамическая плитка'],
+                  ['linoleum', basement.floorCovering.hasLinoleum ? 'Оставить линолеум' : 'Исходное покрытие'],
+                ] as const
+              ).map(([modeKey, modeLabel]) => {
+                const active = inputFloorCoveringMode === modeKey;
+                return (
+                  <button
+                    key={modeKey}
+                    type="button"
+                    data-testid={`basement-covering-mode-${modeKey}`}
+                    disabled={!isGeneralEditable}
+                    onClick={() =>
+                      applyBasementOverrideUpdate(
+                        (prev) => ({
+                          ...prev,
+                          basementFloorCovering: modeKey === 'auto' ? undefined : modeKey,
+                        }),
+                        true
+                      )
+                    }
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer disabled:opacity-50 ${
+                      active
+                        ? 'bg-teal-600 text-white border-teal-400 shadow-sm'
+                        : 'bg-slate-900 text-slate-300 border-slate-700 hover:bg-slate-800'
+                    }`}
+                  >
+                    {modeLabel}
+                  </button>
+                );
+              })}
+            </div>
+
+            {(inputFloorCoveringMode === 'ceramic_tile' ||
+              (inputFloorCoveringMode === 'auto' &&
+                basement.floorCovering.isPoolBuilding &&
+                basement.floorCovering.hasLinoleum)) && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-slate-400">
+                    Толщина плитки δ, мм
+                  </span>
+                  <NumericInput
+                    value={inputTileThicknessMm}
+                    min={1}
+                    max={100}
+                    step={1}
+                    disabled={!isGeneralEditable}
+                    data-testid="basement-tile-thickness-input"
+                    onChange={(v) =>
+                      applyBasementOverrideUpdate(
+                        (prev) => ({
+                          ...prev,
+                          basementTileThicknessMm:
+                            v !== undefined && v > 0 ? v : undefined,
+                        }),
+                        true
+                      )
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-white focus:border-teal-400 focus:outline-none disabled:opacity-50"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-slate-400">
+                    Теплопроводность λ, Вт/(м·°C)
+                  </span>
+                  <NumericInput
+                    value={inputTileLambda}
+                    min={0.01}
+                    max={10}
+                    step={0.01}
+                    disabled={!isGeneralEditable}
+                    data-testid="basement-tile-lambda-input"
+                    onChange={(v) =>
+                      applyBasementOverrideUpdate(
+                        (prev) => ({
+                          ...prev,
+                          basementTileLambda:
+                            v !== undefined && v > 0 ? v : undefined,
+                        }),
+                        true
+                      )
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-white focus:border-teal-400 focus:outline-none disabled:opacity-50"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block text-[11px] text-slate-400">
+                    Паропроницаемость μ, мг/(м·ч·Па)
+                  </span>
+                  <NumericInput
+                    value={inputTileMu}
+                    min={0}
+                    max={2}
+                    step={0.001}
+                    disabled={!isGeneralEditable}
+                    data-testid="basement-tile-mu-input"
+                    onChange={(v) =>
+                      applyBasementOverrideUpdate(
+                        (prev) => ({
+                          ...prev,
+                          basementTileMu:
+                            v !== undefined && v >= 0 ? v : undefined,
+                        }),
+                        true
+                      )
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-white focus:border-teal-400 focus:outline-none disabled:opacity-50"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
             <thead>

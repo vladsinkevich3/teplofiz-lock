@@ -8,6 +8,7 @@
 import React, { useState } from 'react';
 import { FullCourseworkCalculation } from '../logic/calculations';
 import { AlertCircle, CheckCircle, Compass, Sliders } from 'lucide-react';
+import { DrawingsGallery } from './DrawingsGallery';
 
 interface MoistureChartProps {
   calc: FullCourseworkCalculation;
@@ -42,7 +43,7 @@ export const MoistureChart: React.FC<MoistureChartProps> = ({
         temp: p.temp,
         E: p.E,
         e: p.e,
-        isInsulationMidpoint: p.isInsulationMidpoint,
+        isInsulationMidpoint: Boolean(p.isInsulationMidpoint || p.isMidpoint),
       }));
       return {
         points: pts,
@@ -74,7 +75,7 @@ export const MoistureChart: React.FC<MoistureChartProps> = ({
       temp: p.temp,
       E: p.E,
       e: p.e,
-      isInsulationMidpoint: p.isInsulationMidpoint,
+      isInsulationMidpoint: Boolean(p.isInsulationMidpoint || p.isMidpoint),
     }));
     return {
       points: pts,
@@ -132,7 +133,8 @@ export const MoistureChart: React.FC<MoistureChartProps> = ({
 
 
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-6">
+    <div className="space-y-6">
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-6">
       {/* Заголовок и переключатель */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div>
@@ -541,6 +543,10 @@ export const MoistureChart: React.FC<MoistureChartProps> = ({
           </tbody>
         </table>
       </div>
+      </div>
+
+      {/* Все чертежи и графики курсовой работы с экспортом в PDF, JPEG, PNG, SVG */}
+      <DrawingsGallery calc={calc} />
     </div>
   );
 };

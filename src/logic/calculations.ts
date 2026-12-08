@@ -497,6 +497,20 @@ export interface BasementCalculationResult {
   crossSectionProfile: CrossSectionTemperaturePoint[];
   thermalBalanceMin: BasementThermalBalanceResult; // Баланс №1 (предварительный с R_min.пер)
   thermalBalance: BasementThermalBalanceResult; // Баланс №2 (окончательный с учетом утеплителя R_ПТП)
+  floorCovering: BasementFloorCoveringInfo; // Информация о замене линолеума на керамическую плитку (бассейн / ручной выбор)
+}
+
+export interface BasementFloorCoveringInfo {
+  mode: 'auto' | 'ceramic_tile' | 'linoleum';
+  isPoolBuilding: boolean;
+  hasLinoleum: boolean;
+  isApplied: boolean;
+  isAutoApplied: boolean;
+  originalLayerName: string | null;
+  tileThicknessMm: number;
+  tileLambda: number;
+  tileMu: number;
+  tileDensity: number;
 }
 
 export interface WindowZoneRow {
@@ -1131,6 +1145,7 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
     E: number;
     e: number;
     isMidpoint?: boolean;
+    isInsulationMidpoint?: boolean;
   }[] = [
     {
       x: 0,
@@ -1173,6 +1188,7 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
         E: mid_E,
         e: mid_e,
         isMidpoint: true,
+        isInsulationMidpoint: true,
       });
     }
 
@@ -2315,6 +2331,7 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
       E: number;
       e: number;
       isMidpoint?: boolean;
+      isInsulationMidpoint?: boolean;
     }[] = [];
 
     // Точка 0: Внутренний воздух
@@ -2424,6 +2441,7 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
           E: E_h_mid,
           e: e_h_mid,
           isMidpoint: true,
+          isInsulationMidpoint: true,
         });
       }
 
@@ -2743,24 +2761,107 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
   const filteredBaseCustomLayers = (ov.basementCustomLayers || []).filter(
     (cl) => !cl.isVaporBarrier && !cl.name.toLowerCase().startsWith('пароизоляция')
   );
-  const baseLayersConfig = (filteredBaseCustomLayers.length > 0)
+  const rawBaseLayersConfig = (filteredBaseCustomLayers.length > 0)
     ? filteredBaseCustomLayers.map((cl, i) => ({
         name: cl.name,
         materialName: cl.materialName,
         thickness: cl.thickness,
         isInsulation: Boolean(cl.isInsulation || cl.name.toLowerCase().includes('утепл')),
+        isAirGap: Boolean(cl.isAirGap),
         materialId: cl.isInsulation ? 'insulation' : (cl.materialId || `custom_base_${i}`),
         customLambda: cl.lambda,
         customS: cl.s,
         customMu: cl.mu,
+        customDensity: undefined as number | undefined,
       }))
     : baseDef.layers.map((l) => ({
         ...l,
+        isAirGap: false,
         materialName: undefined as string | undefined,
         customLambda: undefined as number | undefined,
         customS: undefined as number | undefined,
         customMu: undefined as number | undefined,
+        customDensity: undefined as number | undefined,
       }));
+
+  // Автоматическая замена линолеума в ПТП на керамическую плитку для бассейна (влажного здания)
+  // с возможностью ручного переключения и правки δ, λ, μ даже после расчёта подвала
+  const isPoolBuilding =
+    bTypeKey === 'wet_industrial' ||
+    (cipher.buildingType || '').toLowerCase().includes('бассейн');
+  const isLinoleumLayer = (l: { name?: string; materialId?: string; materialName?: string }) =>
+    (l.materialId || '').toLowerCase().includes('linoleum') ||
+    (l.name || '').toLowerCase().includes('линолеум') ||
+    (l.materialName || '').toLowerCase().includes('линолеум');
+  const linoleumIndex = rawBaseLayersConfig.findIndex(isLinoleumLayer);
+  const hasLinoleumInBase = linoleumIndex >= 0;
+
+  const floorCoveringMode: 'auto' | 'ceramic_tile' | 'linoleum' =
+    ov.basementFloorCovering ?? 'auto';
+  const tileThicknessMm =
+    ov.basementTileThicknessMm !== undefined &&
+    Number.isFinite(ov.basementTileThicknessMm) &&
+    ov.basementTileThicknessMm > 0
+      ? ov.basementTileThicknessMm
+      : 12;
+  const tileLambda =
+    ov.basementTileLambda !== undefined &&
+    Number.isFinite(ov.basementTileLambda) &&
+    ov.basementTileLambda > 0
+      ? ov.basementTileLambda
+      : 0.81;
+  const tileMu =
+    ov.basementTileMu !== undefined &&
+    Number.isFinite(ov.basementTileMu) &&
+    ov.basementTileMu >= 0
+      ? ov.basementTileMu
+      : 0.012;
+  const tileDensity = 2000;
+  const tileS = basementExpCond === 'А' ? 12.6 : 13.5;
+
+  const isAutoTileApplied = floorCoveringMode === 'auto' && isPoolBuilding && hasLinoleumInBase;
+  const targetReplaceIdx =
+    floorCoveringMode === 'ceramic_tile'
+      ? hasLinoleumInBase
+        ? linoleumIndex
+        : rawBaseLayersConfig.length > 0 && !rawBaseLayersConfig[0].isInsulation
+        ? 0
+        : -1
+      : isAutoTileApplied
+      ? linoleumIndex
+      : -1;
+  const isTileApplied = targetReplaceIdx >= 0;
+  const originalCoveringName = isTileApplied ? rawBaseLayersConfig[targetReplaceIdx].name : null;
+
+  const baseLayersConfig = rawBaseLayersConfig.map((l, idx) => {
+    if (idx !== targetReplaceIdx) return l;
+    return {
+      ...l,
+      name: 'Плитка керамическая',
+      materialId: 'ceramic_tile_2000',
+      materialName: `Плитка керамическая (${tileDensity} кг/м³)`,
+      thickness: +(tileThicknessMm / 1000).toFixed(4),
+      isInsulation: false,
+      isAirGap: false,
+      customLambda: tileLambda,
+      customS: tileS,
+      customMu: tileMu,
+      customDensity: tileDensity,
+    };
+  });
+
+  const floorCoveringInfo: BasementFloorCoveringInfo = {
+    mode: floorCoveringMode,
+    isPoolBuilding,
+    hasLinoleum: hasLinoleumInBase,
+    isApplied: isTileApplied,
+    isAutoApplied: isAutoTileApplied,
+    originalLayerName: originalCoveringName,
+    tileThicknessMm,
+    tileLambda,
+    tileMu,
+    tileDensity,
+  };
 
   // Термическое сопротивление перекрытия без утеплителя (используются условия эксплуатации ПТП по Прим. к табл. 5.2)
   const alpha_v_floor = ov.alpha_v_basement ?? ALPHA_V.floor_crawl_space;
@@ -2768,10 +2869,10 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
   const alpha_v_plinth = ov.alpha_v_plinth_basement ?? ALPHA_V.plinth_crawl_space;
   const alpha_n_plinth = ov.alpha_n_plinth_basement ?? ALPHA_N.plinth_exterior;
   const alpha_n_label =
-    Math.abs(alpha_n_crawl - 17.0) < 0.05
-      ? '17,0 Вт/(м²·°C) — ребристое перекрытие / схема техподполья (по умолч., не 23!)'
-      : Math.abs(alpha_n_crawl - 11.0) < 0.05
-      ? '11,0 Вт/(м²·°C) — гладкое ж/б перекрытие (не 23!)'
+    Math.abs(alpha_n_crawl - 11.0) < 0.05
+      ? '11,0 Вт/(м²·°C) — гладкое ж/б перекрытие (по умолч., не 23!)'
+      : Math.abs(alpha_n_crawl - 17.0) < 0.05
+      ? '17,0 Вт/(м²·°C) — ребристое перекрытие / схема техподполья (не 23!)'
       : Math.abs(alpha_n_crawl - 12.0) < 0.05
       ? '12,0 Вт/(м²·°C) — гладкое по табл. 6.4 СП 2.04.01-2020'
       : `${fmtF(alpha_n_crawl, 1)} Вт/(м²·°C) — задано пользователем`;
@@ -2779,9 +2880,16 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
   const rWithoutInsTerms: string[] = [`1/${fmtF(alpha_v_floor, 1)}`];
   for (const l of baseLayersConfig) {
     if (!l.isInsulation && l.materialId !== 'insulation') {
-      const lambda = l.customLambda ?? getMaterialData(l.materialId, false, basementExpCond).lambda;
-      R_ptp_without_ins += l.thickness / lambda;
-      rWithoutInsTerms.push(`${fmtF(l.thickness, 4)}/${fmtF(lambda, 4)}`);
+      if (l.isAirGap) {
+        const rGap = 0.15;
+        R_ptp_without_ins += rGap;
+        rWithoutInsTerms.push(fmtF(rGap, 2));
+      } else {
+        const lambdaRaw = l.customLambda ?? getMaterialData(l.materialId, false, basementExpCond).lambda;
+        const lambda = Math.max(0.001, lambdaRaw);
+        R_ptp_without_ins += l.thickness / lambda;
+        rWithoutInsTerms.push(`${fmtF(l.thickness, 4)}/${fmtF(lambda, 4)}`);
+      }
     }
   }
   rWithoutInsTerms.push(`1/${fmtF(alpha_n_crawl, 1)}`);
@@ -2900,11 +3008,16 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
 
   const rPtpTerms: string[] = [`1/${fmtF(alpha_v_floor, 1)}`];
   for (const l of baseLayersConfig) {
+    if (l.isAirGap) {
+      rPtpTerms.push('0,15');
+      continue;
+    }
     const isIns = Boolean(l.isInsulation || l.materialId === 'insulation');
     const d = isIns ? delta_base_ins_adopted : l.thickness;
-    const lambda = isIns
+    const lambdaRaw = isIns
       ? (l.customLambda ?? baseInsLambda)
       : (l.customLambda ?? getMaterialData(l.materialId, false, basementExpCond).lambda);
+    const lambda = Math.max(0.001, lambdaRaw);
     rPtpTerms.push(`${fmtF(d, 4)}/${fmtF(lambda, 4)}`);
   }
   if (baseVbRExact > 0 && baseVaporBarrierLayer) {
@@ -3049,11 +3162,13 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
     const isIns = Boolean(l.isInsulation || l.materialId === 'insulation');
     const d = isIns ? delta_base_ins_adopted : l.thickness;
     const baseMat = getMaterialData(l.materialId, isIns, basementExpCond);
-    const lambda = isIns ? (l.customLambda ?? baseInsLambda) : (l.customLambda ?? baseMat.lambda);
+    const lambdaRaw = isIns ? (l.customLambda ?? baseInsLambda) : (l.customLambda ?? baseMat.lambda);
+    const lambda = l.isAirGap ? 0 : Math.max(0.001, lambdaRaw);
     const s = isIns ? (l.customS ?? baseInsS) : (l.customS ?? baseMat.s);
     const mu = l.customMu ?? baseMat.mu;
-    const rExact = d / lambda;
-    const rpExact = mu > 0 ? d / mu : 0;
+    const rExact = l.isAirGap ? 0.15 : d / lambda;
+    const rpExact = l.isAirGap ? 0 : (mu > 0 ? d / mu : 0);
+    const density = l.customDensity ?? (isIns ? insDef.density : baseMat.density);
     baseLayersExactR.push(rExact);
     baseLayersExactRp.push(rpExact);
     baseLayersIsIns.push(isIns);
@@ -3062,6 +3177,7 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
       name: l.name,
       materialId: l.materialId,
       materialName: l.materialName || (isIns ? insDef.name : baseMat.name),
+      density,
       thickness: d,
       lambda,
       R: r,
@@ -3069,6 +3185,7 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
       D: +(rExact * s).toFixed(2),
       mu,
       R_p: +rpExact.toFixed(3),
+      isAirGap: l.isAirGap || undefined,
       tempInside: 0,
       tempOutside: 0,
       E_inside: 0,
@@ -3090,6 +3207,7 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
     E: number;
     e: number;
     isMidpoint?: boolean;
+    isInsulationMidpoint?: boolean;
   }[] = [];
 
   const R_alpha_v_base_exact = 1 / alpha_v_floor;
@@ -3208,6 +3326,7 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
         E: E_mid,
         e: e_mid,
         isMidpoint: true,
+        isInsulationMidpoint: true,
       });
     }
 
@@ -3375,6 +3494,7 @@ export function calculateCoursework(inputCipher: DecodedCipher | Partial<Decoded
     crossSectionProfile: basementCrossSection,
     thermalBalanceMin: basementThermalBalanceMin,
     thermalBalance: basementThermalBalance,
+    floorCovering: floorCoveringInfo,
   };
 
   // -------------------------------------------------------------

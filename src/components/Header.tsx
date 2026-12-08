@@ -232,10 +232,10 @@ export const Header: React.FC<HeaderProps> = ({
             {[
               { id: 'task', label: '1. Исходные и шифр' },
               { id: 'wall', label: '2. Наружная стена' },
-              { id: 'moisture', label: 'График (Фокин)' },
               { id: 'roof', label: '3. Покрытие' },
-              { id: 'basement', label: '4. Подполье (ПТП)' },
-              { id: 'windows', label: '5. Окна (Шибеко)' },
+              { id: 'windows', label: '4. Окна (Шибеко)' },
+              { id: 'basement', label: '5. Подполье (ПТП)' },
+              { id: 'moisture', label: 'Графики и чертежи' },
               { id: 'autocad', label: 'AutoCAD (графики)' },
               { id: 'report', label: '6. Отчет (ГОСТ)' },
             ].map((tab) => {
@@ -288,7 +288,6 @@ export const Header: React.FC<HeaderProps> = ({
                 </div>
                 <div>
                   <div className="text-sm font-bold text-white leading-tight">Меню действий</div>
-                  <div className="text-[11px] text-slate-400">БНТУ СП 2.04.01-2020</div>
                 </div>
               </div>
               <button
@@ -531,9 +530,6 @@ export const Header: React.FC<HeaderProps> = ({
                     <span className="flex items-center gap-2.5">
                       <HelpCircle className="w-4 h-4 shrink-0 text-blue-400" />
                       <span>Инструкция пользователя</span>
-                    </span>
-                    <span className="text-[10px] bg-blue-900/60 text-blue-200 border border-blue-700/50 px-1.5 py-0.5 rounded font-mono">
-                      СП 2.04.01
                     </span>
                   </button>
                 )}
