@@ -243,8 +243,6 @@ export async function activateLicenseWithCloud(
             success: false,
             message: 'Для этого ключа не открыт доступ к выбранному расчёту в Едином Центре Лицензий.',
           };
-        }», а не «${SCOPES_INFO[scope].title}».`,
-          };
         }
 
         // Отмечаем первую активацию в Firestore
@@ -261,10 +259,17 @@ export async function activateLicenseWithCloud(
         }
 
         if (isKeyMaster) {
-          const targetScope: LicenseScope = data.scope;
+          const targetScope: LicenseScope = scope;
           clearCalculationLock('cipher');
           clearCalculationLock('basement');
-          saveActiveLicenseSession(targetScope, keyHash, {
+          // CENTRAL_MASTER_BOTH_SCOPES_V1: мастер открывает обе области приложения
+          saveActiveLicenseSession('cipher', keyHash, {
+            isCloud: true,
+            pairId: data.pairId,
+            adminRevision: data.adminRevision ?? 0,
+            isMaster: true,
+          });
+          saveActiveLicenseSession('basement', keyHash, {
             isCloud: true,
             pairId: data.pairId,
             adminRevision: data.adminRevision ?? 0,
@@ -360,6 +365,25 @@ export async function activateLicenseWithCloud(
           adminRevision: data.adminRevision ?? 0,
           isMaster: false,
         });
+        // CENTRAL_SIBLING_SYNC_V1: единый ключ (UNI-...) может открывать сразу оба расчёта
+        const siblingScope: LicenseScope = scope === 'cipher' ? 'basement' : 'cipher';
+        const siblingAccess = hasCentralGranularAccess(
+          data as unknown as Record<string, unknown>,
+          siblingScope
+        );
+        if (siblingAccess.allowed) {
+          saveActiveLicenseSession(siblingScope, keyHash, {
+            isCloud: true,
+            adminRevision: data.adminRevision ?? 0,
+            isMaster: siblingAccess.isMasterForApp,
+          });
+          const siblingSnap =
+            siblingScope === 'cipher' ? data.cipherSnapshot ?? null : data.basementOverrides ?? null;
+          if (data.locked && siblingSnap) {
+            lockCalculation(siblingScope, siblingSnap, data.rawCipherPreview);
+          }
+        }
+
 
         return {
           success: true,
@@ -426,7 +450,7 @@ export async function syncLockToCloud<T>(
       const existingSnap = await getDoc(ref);
       if (!existingSnap.exists()) return;
       const existingData = existingSnap.data() as CloudLicenseStateDoc;
-      if (!existingData.active || existingData.isMaster) return;
+      if (!existingData.active || hasCentralGranularAccess(existingData as unknown as Record<string, unknown>, scope).isMasterForApp) return;
 
       if (!existingData.locked) {
         const basePayload: Record<string, unknown> = {
@@ -524,7 +548,7 @@ export function subscribeToActiveLicenseCloud(
       }
 
       const incomingRev = typeof data.adminRevision === 'number' ? data.adminRevision : 0;
-      const incomingMaster = Boolean(data.isMaster);
+      const incomingMaster = centralCheck.isMasterForApp;
       const revChanged = lastAdminRevision !== null && incomingRev > lastAdminRevision;
       const lockChanged = lastLockedState !== null && data.locked !== lastLockedState;
       const masterChanged = lastMasterState !== null && incomingMaster !== lastMasterState;
@@ -1121,15 +1145,13 @@ export async function submitChangeRequestCloud(
 
   // Проверяем наличие активной облачной лицензии и точный pairId
   const cloudPairId = await resolveCloudPairIdForKeyHash(input.keyHash);
-  if (!cloudPairId) {
-    return { syncedToCloud: false, id, reason: 'not_in_cloud' };
-  }
+  const resolvedPairId = cloudPairId || input.pairId || input.keyHash.slice(0, 12);
 
   const now = serverTimestamp();
   const payload: Record<string, unknown> = {
     id,
     keyHash: input.keyHash,
-    pairId: cloudPairId,
+    pairId: resolvedPairId,
     scope: input.scope,
     status: 'pending',
     changes: cleanChanges,
@@ -1143,8 +1165,22 @@ export async function submitChangeRequestCloud(
   const cleanName = (input.requesterName ?? '').trim().slice(0, 120);
   const cleanContact = (input.requesterContact ?? '').trim().slice(0, 100);
   const cleanComment = (input.comment ?? '').trim().slice(0, 500);
-  if (cleanName) payload.requesterName = cleanName;
-  if (cleanContact) payload.requesterContact = cleanContact;
+  const looksLikeTg = cleanContact.startsWith('@') || cleanContact.toLowerCase().includes('t.me/');
+  payload.appId = 'thermophysics';
+  payload.requesterName = cleanName || 'Пользователь';
+  payload.keyPreview = `Ключ ${input.keyHash.slice(0, 8).toUpperCase()}…`;
+  payload.requestedChanges = cleanChanges.map((c) => ({
+    fieldKey: c.fieldKey,
+    fieldLabel: c.fieldLabel,
+    currentValue: c.currentValue || '',
+    targetValue: c.requestedValue,
+  }));
+  payload.message = cleanComment;
+  if (cleanContact) {
+    payload.requesterContact = cleanContact;
+    if (looksLikeTg) payload.telegram = cleanContact;
+    else payload.phone = cleanContact;
+  }
   if (cleanComment) payload.comment = cleanComment;
 
   try {
@@ -1278,4 +1314,71 @@ export async function deleteChangeRequestCloud(requestId: string): Promise<void>
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `${CHANGE_REQUESTS_COL}/${requestId}`);
   }
+}
+
+// CENTRAL_ADMIN_DEEPLINK_HELPER_V1
+export interface CentralAdminLoadedKey {
+  keyHash: string;
+  keyCode: string;
+  pairId: string;
+  ownerName: string;
+  notes?: string;
+  locked: boolean;
+  adminRevision: number;
+  rawCipherPreview?: string;
+  cipherSnapshot?: unknown;
+  basementOverrides?: unknown;
+  active: boolean;
+  isAdminSignedIn: boolean;
+}
+
+export async function loadCentralLicenseByKeyForAdmin(
+  rawKey: string
+): Promise<CentralAdminLoadedKey | null> {
+  const trimmed = rawKey.trim().toUpperCase();
+  if (!trimmed || !db) return null;
+  const keyHash = await hashLicenseKey(trimmed);
+  if (!keyHash) return null;
+
+  const snap = await getDoc(doc(db, LICENSES_COL, keyHash));
+  if (!snap.exists()) return null;
+  const data = snap.data() as CloudLicenseStateDoc;
+
+  const isAdminSignedIn = Boolean(auth?.currentUser && isSignedInAdmin(auth.currentUser));
+  let ownerName =
+    (data.cipherSnapshot &&
+      typeof data.cipherSnapshot === 'object' &&
+      'studentName' in data.cipherSnapshot &&
+      typeof (data.cipherSnapshot as Record<string, unknown>).studentName === 'string' &&
+      ((data.cipherSnapshot as Record<string, unknown>).studentName as string).trim()) ||
+    '';
+  let notes = '';
+
+  if (isAdminSignedIn) {
+    try {
+      const metaSnap = await getDoc(doc(db, ADMIN_LICENSES_COL, keyHash));
+      if (metaSnap.exists()) {
+        const meta = metaSnap.data() as CloudAdminLicenseMetaDoc;
+        if (meta.ownerName) ownerName = meta.ownerName;
+        if (meta.notes) notes = meta.notes;
+      }
+    } catch {
+      // ignore if meta read skipped
+    }
+  }
+
+  return {
+    keyHash,
+    keyCode: trimmed,
+    pairId: data.pairId || keyHash.slice(0, 12),
+    ownerName: ownerName || `Ключ ${trimmed} (thermophysics)`,
+    notes,
+    locked: Boolean(data.locked),
+    adminRevision: typeof data.adminRevision === 'number' ? data.adminRevision : 0,
+    rawCipherPreview: data.rawCipherPreview || '',
+    cipherSnapshot: data.cipherSnapshot ?? null,
+    basementOverrides: data.basementOverrides ?? null,
+    active: data.active !== false,
+    isAdminSignedIn,
+  };
 }
