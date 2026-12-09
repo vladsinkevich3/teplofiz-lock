@@ -1184,7 +1184,46 @@ export async function submitChangeRequestCloud(
   if (cleanComment) payload.comment = cleanComment;
 
   try {
+    // CENTRAL_AUTO_APPROVE_CR_V1: автоматический ответ на заявку, если включён в Едином Центре
+    let isAutoApproved = false;
+    try {
+      const licSnap = await getDoc(doc(db, LICENSES_COL, input.keyHash));
+      if (licSnap.exists()) {
+        const licData = licSnap.data() as Record<string, unknown>;
+        if (licData.active !== false && licData.autoApproveChangeRequests === true) {
+          isAutoApproved = true;
+          payload.status = 'approved';
+          payload.autoApproved = true;
+          payload.appliedAutomatically = true;
+          payload.adminNote = 'Автоматический ответ: заявка одобрена автоматически.';
+          payload.adminComment = 'Автоматический ответ: заявка одобрена автоматически.';
+          payload.reviewedBy = 'auto_approve';
+          payload.resolvedBy = 'auto_approve';
+          payload.reviewedAt = now;
+          payload.resolvedAt = now;
+        }
+      }
+    } catch {
+      // fallback to pending
+    }
     await setDoc(doc(db, CHANGE_REQUESTS_COL, id), payload);
+    if (isAutoApproved && cleanChanges.some((c) => c.fieldKey !== 'permissions')) {
+      try {
+        await updateDoc(doc(db, LICENSES_COL, input.keyHash), {
+          locked: false,
+          lockedAt: null,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // ignore unlock failure
+      }
+      try {
+        clearCalculationLock(input.scope);
+        dispatchLicenseChangeEvent();
+      } catch {
+        // ignore
+      }
+    }
     return { syncedToCloud: true, id };
   } catch (err) {
     const { isOffline } = isPermissionOrOfflineError(err);
