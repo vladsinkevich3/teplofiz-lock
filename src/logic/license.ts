@@ -195,7 +195,7 @@ export interface BuiltInKeyDef {
   ownerName: string;
 }
 
-export const BUILT_IN_KEYS: BuiltInKeyDef[] = [] /* очищено: строгая проверка через Единый Центр (thermophysics) */ /* очищено: строгая проверка через Единый Центр (thermophysics) */;
+export const BUILT_IN_KEYS: BuiltInKeyDef[] = [] /* очищено: строгая проверка через Единый Центр (thermophysics) */ /* очищено: строгая проверка через Единый Центр (thermophysics) */ /* очищено: строгая проверка через Единый Центр (thermophysics) */;
 
 const STORAGE_KEYS: Record<LicenseScope, string> = {
   cipher: 'teplofiz_lic_cipher_v1',
