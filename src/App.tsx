@@ -68,8 +68,9 @@ import {
   activateLicenseWithCloud,
   loadCentralLicenseByKeyForAdmin,
 } from './logic/firebaseLicense';
-import { auth, isSignedInAdmin,
+import {
   auth,
+  isSignedInAdmin,
   signInAdminWithGoogle,
 } from './firebase';
 import {
