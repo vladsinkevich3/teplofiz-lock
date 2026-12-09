@@ -148,6 +148,21 @@ function createDashedLineType(name: string, dashMm: number, gapMm: number, desc:
 }
 
 function initDocumentLayers(doc: CadDocument): CadLayerSet {
+  // Назначаем TrueType-шрифт arial.ttf для стиля Standard, чтобы кириллица
+  // и символ «°» гарантированно отображались в AutoCAD 2024 без «???».
+  try {
+    const styles = doc.textStyles as Iterable<{ name?: string; filename?: string }> | undefined;
+    if (styles) {
+      for (const st of styles) {
+        if (st && (st.name?.toLowerCase() === 'standard' || !st.filename)) {
+          st.filename = 'arial.ttf';
+        }
+      }
+    }
+  } catch {
+    // Оставляем стиль по умолчанию
+  }
+
   const dashed = createDashedLineType('DASHED', 8, 4, 'Пунктирная __ __ __');
   const dashDot = createDashedLineType('GRID_DASH', 4, 4, 'Тонкая штриховая _ _ _');
   try {
@@ -241,6 +256,154 @@ function addCircle(doc: CadDocument, layer: Layer, cx: number, cy: number, r: nu
   c.layer = layer;
   if (colorIdx !== undefined) c.color = new Color(colorIdx);
   doc.entities?.add(c);
+}
+
+function addArrowHead(
+  doc: CadDocument,
+  layer: Layer,
+  tipX: number,
+  tipY: number,
+  dirX: number,
+  dirY: number,
+  length: number,
+  halfWidth: number,
+  colorIdx?: number
+) {
+  const bx = tipX - dirX * length;
+  const by = tipY - dirY * length;
+  const px = -dirY * halfWidth;
+  const py = dirX * halfWidth;
+  const pl = new LwPolyline();
+  pl.layer = layer;
+  pl.isClosed = true;
+  pl.constantWidth = Math.max(0.4, halfWidth * 0.25);
+  if (colorIdx !== undefined) pl.color = new Color(colorIdx);
+  pl.vertices.push(new LwPolylineVertex(new XY(tipX, tipY)));
+  pl.vertices.push(new LwPolylineVertex(new XY(bx + px, by + py)));
+  pl.vertices.push(new LwPolylineVertex(new XY(bx - px, by - py)));
+  doc.entities?.add(pl);
+}
+
+interface PlacedLabelBox {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function computeOverlapArea(a: PlacedLabelBox, b: PlacedLabelBox): number {
+  const ox = Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1));
+  const oy = Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
+  return ox * oy;
+}
+
+function buildTextBox(
+  x: number,
+  y: number,
+  text: string,
+  height: number,
+  attach: AttachmentPointType,
+  pad: number
+): PlacedLabelBox {
+  const w = Math.max(height * 1.4, text.length * height * 0.62) + pad * 2;
+  const h = height * 1.28 + pad * 2;
+  let x1 = x - w / 2;
+  if (
+    attach === AttachmentPointType.TopLeft ||
+    attach === AttachmentPointType.MiddleLeft ||
+    attach === AttachmentPointType.BottomLeft
+  ) {
+    x1 = x - pad;
+  } else if (
+    attach === AttachmentPointType.TopRight ||
+    attach === AttachmentPointType.MiddleRight ||
+    attach === AttachmentPointType.BottomRight
+  ) {
+    x1 = x - w + pad;
+  }
+
+  let y1 = y - h / 2;
+  if (
+    attach === AttachmentPointType.BottomLeft ||
+    attach === AttachmentPointType.BottomCenter ||
+    attach === AttachmentPointType.BottomRight
+  ) {
+    y1 = y - pad;
+  } else if (
+    attach === AttachmentPointType.TopLeft ||
+    attach === AttachmentPointType.TopCenter ||
+    attach === AttachmentPointType.TopRight
+  ) {
+    y1 = y - h + pad;
+  }
+  return { x1, y1, x2: x1 + w, y2: y1 + h };
+}
+
+function placeStaggeredLabel(
+  placed: PlacedLabelBox[],
+  anchorX: number,
+  anchorY: number,
+  text: string,
+  height: number,
+  preferredSign: 1 | -1,
+  edgeMode: 'left' | 'right' | 'center',
+  k: number,
+  minY: number,
+  maxY: number
+): { x: number; y: number; attach: AttachmentPointType } {
+  const pad = 1.6 * k;
+  const dySteps = [8, 17, 26, 35, 45, 56, 68, 82].map((v) => v * k);
+  const dxSteps =
+    edgeMode === 'left'
+      ? [0, 12 * k, 24 * k, -10 * k]
+      : edgeMode === 'right'
+        ? [0, -12 * k, -24 * k, 10 * k]
+        : [0, 11 * k, -11 * k, 22 * k, -22 * k];
+
+  const getAttach = (sign: 1 | -1): AttachmentPointType => {
+    if (sign > 0) {
+      if (edgeMode === 'left') return AttachmentPointType.BottomLeft;
+      if (edgeMode === 'right') return AttachmentPointType.BottomRight;
+      return AttachmentPointType.BottomCenter;
+    }
+    if (edgeMode === 'left') return AttachmentPointType.TopLeft;
+    if (edgeMode === 'right') return AttachmentPointType.TopRight;
+    return AttachmentPointType.TopCenter;
+  };
+
+  let best: { x: number; y: number; attach: AttachmentPointType; box: PlacedLabelBox; cost: number } | null = null;
+  const signs: Array<1 | -1> = preferredSign > 0 ? [1, -1] : [-1, 1];
+
+  for (const dy of dySteps) {
+    for (const sign of signs) {
+      for (const dx of dxSteps) {
+        const cx = anchorX + dx;
+        const cy = anchorY + sign * dy;
+        const attach = getAttach(sign);
+        const box = buildTextBox(cx, cy, text, height, attach, pad);
+        let overlap = 0;
+        for (const p of placed) {
+          overlap += computeOverlapArea(box, p);
+        }
+        const outPenalty =
+          (box.y1 < minY ? (minY - box.y1) * 6 : 0) + (box.y2 > maxY ? (box.y2 - maxY) * 6 : 0);
+        const distPenalty = Math.abs(dy) * 0.12 + Math.abs(dx) * 0.28 + (sign === preferredSign ? 0 : 1.5 * k);
+        const cost = overlap * 100 + outPenalty + distPenalty;
+
+        if (overlap === 0 && outPenalty === 0) {
+          placed.push(box);
+          return { x: cx, y: cy, attach };
+        }
+        if (!best || cost < best.cost) {
+          best = { x: cx, y: cy, attach, box, cost };
+        }
+      }
+    }
+  }
+
+  const chosen = best!;
+  placed.push(chosen.box);
+  return { x: chosen.x, y: chosen.y, attach: chosen.attach };
 }
 
 function addMText(
@@ -489,8 +652,10 @@ function drawMoistureGraphBlock(
   }
 
   // 3. Границы слоев разреза (вертикальные линии) + размерная цепь толщин снизу
-  const dimY = oy - 28 * k;
-  const totalDimY = oy - 54 * k;
+  // Выделяем просторную полосу под нижней гранью рамки для номеров точек (т.1..т.N),
+  // значений координаты x (мм) и подписи оси X, чтобы ничего не накладывалось на размеры δ_i.
+  const dimY = oy - 78 * k;
+  const totalDimY = oy - 104 * k;
   const tickR = 4 * k;
   addLine(doc, layers.dimensions, ox - 8 * k, dimY, ox + W + 8 * k, dimY);
   addLine(doc, layers.dimensions, ox - 8 * k, totalDimY, ox + W + 8 * k, totalDimY);
@@ -506,11 +671,11 @@ function drawMoistureGraphBlock(
       addLine(doc, layers.section, x0, oy, x0, oy + H);
     }
 
-    // Выносная линия и засечка размера
-    addLine(doc, layers.dimensions, x0, oy, x0, dimY - 8 * k);
+    // Выносная линия и засечка размера (начинаются ниже полосы подписи оси X)
+    addLine(doc, layers.dimensions, x0, oy - 62 * k, x0, dimY - 8 * k);
     addLine(doc, layers.dimensions, x0 - tickR, dimY - tickR, x0 + tickR, dimY + tickR);
     if (idx === meta.strips.length - 1) {
-      addLine(doc, layers.dimensions, x1, oy, x1, dimY - 8 * k);
+      addLine(doc, layers.dimensions, x1, oy - 62 * k, x1, dimY - 8 * k);
       addLine(doc, layers.dimensions, x1 - tickR, dimY - tickR, x1 + tickR, dimY + tickR);
     }
 
@@ -525,9 +690,9 @@ function drawMoistureGraphBlock(
     }
 
     // Подпись толщины δ_i (мм)
-    if (sw >= 12 * k || st.thicknessMm >= 2) {
+    if (sw >= 10 * k || st.thicknessMm >= 1) {
       const dimLabelY = sw < 18 * k && idx % 2 === 1 ? dimY - 9 * k : dimY + 7 * k;
-      addMText(doc, layers.dimensions, midX, dimLabelY, fmtMm(st.thicknessMm), 7.2 * k, {
+      addMText(doc, layers.dimensions, midX, dimLabelY, fmtMm(st.thicknessMm), 7.0 * k, {
         attach: AttachmentPointType.MiddleCenter,
         mask: true,
       });
@@ -551,10 +716,10 @@ function drawMoistureGraphBlock(
     { attach: AttachmentPointType.BottomCenter, mask: true }
   );
 
-  // Вертикальный размер высоты рамки H = высота чертежа (вынесен правее оси E)
-  const hDimX = ox + W + 86 * k;
-  addLine(doc, layers.dimensions, ox + W + 56 * k, oy, hDimX + 8 * k, oy);
-  addLine(doc, layers.dimensions, ox + W + 56 * k, oy + H, hDimX + 8 * k, oy + H);
+  // Вертикальный размер высоты рамки H = высота чертежа (вынесен правее подписи оси E)
+  const hDimX = ox + W + 114 * k;
+  addLine(doc, layers.dimensions, ox + W + 80 * k, oy, hDimX + 8 * k, oy);
+  addLine(doc, layers.dimensions, ox + W + 80 * k, oy + H, hDimX + 8 * k, oy + H);
   addLine(doc, layers.dimensions, hDimX, oy - 6 * k, hDimX, oy + H + 6 * k);
   addLine(doc, layers.dimensions, hDimX - tickR, oy - tickR, hDimX + tickR, oy + tickR);
   addLine(doc, layers.dimensions, hDimX - tickR, oy + H - tickR, hDimX + tickR, oy + H + tickR);
@@ -568,10 +733,15 @@ function drawMoistureGraphBlock(
     { attach: AttachmentPointType.MiddleCenter, rotation: Math.PI / 2, mask: true }
   );
 
-  // 4. Оси и засечки (как при команде МАССИВПРЯМОУГ / ARRAYRECT)
+  // 4. Оси, стрелки, подписи осей и ВСЕ значения делений (как при команде МАССИВПРЯМОУГ)
   const tickLen = 8 * k;
-  // Левая ось — температура t (°C)
-  const tLabelEvery = data.tTickCount > 26 ? 2 : 1;
+  const arrowExt = 15 * k;
+
+  // Левая вертикальная ось — Температура t, °C (ACI 1)
+  addLine(doc, layers.grid, ox, oy + H, ox, oy + H + arrowExt, 1);
+  addArrowHead(doc, layers.grid, ox, oy + H + arrowExt, 0, 1, 8 * k, 2.8 * k, 1);
+
+  const tLabelEvery = data.tTickCount > 45 ? 2 : 1;
   for (let i = 0; i < data.tTickCount; i++) {
     const tVal = data.settings.tMin + i * data.settings.tTickStepDeg;
     const y = oy + ((tVal - data.settings.tMin) / Math.max(0.1, data.settings.tMax - data.settings.tMin)) * H;
@@ -584,35 +754,78 @@ function drawMoistureGraphBlock(
     if (i % tLabelEvery === 0 || i === data.tTickCount - 1) {
       const sign = tVal > 0 ? '+' : '';
       const txt = `${sign}${Number.isInteger(tVal) ? tVal : fmtRu(tVal, 1)}°C`;
-      addMText(doc, layers.labels, ox - tickLen - 5 * k, y, txt, 7.2 * k, {
+      addMText(doc, layers.labels, ox - tickLen - 5 * k, y, txt, 6.8 * k, {
         attach: AttachmentPointType.MiddleRight,
         colorIdx: 1,
       });
     }
   }
-  addMText(doc, layers.labels, ox - 10 * k, oy + H + 16 * k, 't, °C', 9.5 * k, {
+  addMText(doc, layers.labels, ox - 8 * k, oy + H + 18 * k, 't, °C', 9.2 * k, {
     attach: AttachmentPointType.BottomRight,
     colorIdx: 1,
   });
+  addMText(doc, layers.labels, ox - tickLen - 46 * k, oy + H / 2, 'Температура t, °C', 9.2 * k, {
+    attach: AttachmentPointType.MiddleCenter,
+    rotation: Math.PI / 2,
+    colorIdx: 1,
+    mask: true,
+  });
 
-  // Правая ось — давления E, e (Па)
-  const eLabelEvery = data.eTickCount > 26 ? 2 : 1;
+  // Правая вертикальная ось — Упругость / парц. давление пара E, e, Па (ACI 5)
+  addLine(doc, layers.grid, ox + W, oy + H, ox + W, oy + H + arrowExt, 5);
+  addArrowHead(doc, layers.grid, ox + W, oy + H + arrowExt, 0, 1, 8 * k, 2.8 * k, 5);
+
+  const eLabelEvery = data.eTickCount > 45 ? 2 : 1;
   for (let i = 0; i < data.eTickCount; i++) {
     const eVal = data.settings.eMin + i * data.settings.eTickStepPa;
     const y = oy + ((eVal - data.settings.eMin) / Math.max(1, data.settings.eMax - data.settings.eMin)) * H;
     if (y > oy + H + 0.5) break;
     addLine(doc, layers.grid, ox + W, y, ox + W + tickLen, y, 5);
     if (i % eLabelEvery === 0 || i === data.eTickCount - 1) {
-      addMText(doc, layers.labels, ox + W + tickLen + 5 * k, y, String(Math.round(eVal)), 7.2 * k, {
+      addMText(doc, layers.labels, ox + W + tickLen + 5 * k, y, `${Math.round(eVal)}`, 6.8 * k, {
         attach: AttachmentPointType.MiddleLeft,
         colorIdx: 5,
       });
     }
   }
-  addMText(doc, layers.labels, ox + W + 10 * k, oy + H + 16 * k, 'E, e, Па', 9.5 * k, {
+  addMText(doc, layers.labels, ox + W + 8 * k, oy + H + 18 * k, 'E, e, Па', 9.2 * k, {
     attach: AttachmentPointType.BottomLeft,
     colorIdx: 5,
   });
+  addMText(
+    doc,
+    layers.labels,
+    ox + W + tickLen + 48 * k,
+    oy + H / 2,
+    'Упругость / парц. давление пара E, e, Па',
+    8.8 * k,
+    {
+      attach: AttachmentPointType.MiddleCenter,
+      rotation: Math.PI / 2,
+      colorIdx: 5,
+      mask: true,
+    }
+  );
+
+  // Нижняя горизонтальная ось X — координата x, мм
+  addLine(doc, layers.grid, ox + W, oy, ox + W + arrowExt + 6 * k, oy, 7);
+  addArrowHead(doc, layers.grid, ox + W + arrowExt + 6 * k, oy, 1, 0, 8 * k, 2.8 * k, 7);
+  addMText(doc, layers.labels, ox + W + arrowExt + 10 * k, oy - 2 * k, 'x, мм', 7.8 * k, {
+    attach: AttachmentPointType.TopLeft,
+    mask: true,
+  });
+  addMText(
+    doc,
+    layers.labels,
+    ox + W / 2,
+    oy - 51 * k,
+    'Координата x, мм (от внутренней поверхности τв к наружной τн)',
+    8.0 * k,
+    {
+      attach: AttachmentPointType.TopCenter,
+      mask: true,
+    }
+  );
 
   // Вертикальная линия середины утеплителя
   for (const r of data.rows) {
@@ -627,7 +840,7 @@ function drawMoistureGraphBlock(
   // Маркер начала координат #0,0
   addCircle(doc, layers.frame, ox, oy, 3.5 * k, 4);
   if (ox === 0 && oy === 0) {
-    addMText(doc, layers.labels, ox - 8 * k, oy - 12 * k, '#0,0', 7.5 * k, {
+    addMText(doc, layers.labels, ox - 10 * k, oy - 10 * k, '#0,0', 7.2 * k, {
       attach: AttachmentPointType.TopRight,
       colorIdx: 4,
       mask: true,
@@ -655,76 +868,143 @@ function drawMoistureGraphBlock(
     polyWidth * 0.9
   );
 
-  // 7. Узлы полилиний и числовые подписи MText с маскировкой фона
-  const minSpacingX = 36 * k;
-  let lastX_t = -1e9;
-  let lastX_E = -1e9;
-  let lastX_e = -1e9;
+  // 7. ВСЕ узлы полилиний, ВСЕ номера точек (т.1..т.N), ВСЕ координаты x и ВСЕ значения t, E, e
+  //    с автоматическим разведением подписей без наложений и тонкими выносками.
+  const placedGraphLabels: PlacedLabelBox[] = [];
+  const ptTierLastX = [-1e9, -1e9, -1e9];
+  const xTierLastX = [-1e9, -1e9, -1e9];
+  const minAxisLabelGap = 24 * k;
 
   data.rows.forEach((r, idx) => {
     const px = ox + r.xMm;
-    const isEdge = idx === 0 || idx === data.rows.length - 1;
-    const isImportant = isEdge || Boolean(r.isMidpoint);
-    const attach =
-      idx === 0
-        ? AttachmentPointType.BottomLeft
-        : idx === data.rows.length - 1
-          ? AttachmentPointType.BottomRight
-          : AttachmentPointType.BottomCenter;
-    const attachBot =
-      idx === 0
-        ? AttachmentPointType.TopLeft
-        : idx === data.rows.length - 1
-          ? AttachmentPointType.TopRight
-          : AttachmentPointType.TopCenter;
+    const edgeMode: 'left' | 'right' | 'center' =
+      idx === 0 ? 'left' : idx === data.rows.length - 1 ? 'right' : 'center';
 
+    // Маркеры узлов
     addCircle(doc, layers.graphT, px, oy + r.yT, 3 * k);
     addCircle(doc, layers.graphE, px, oy + r.yE, 3 * k);
     addRectPolyline(doc, layers.graphEv, px - 2.6 * k, oy + r.y_e - 2.6 * k, 5.2 * k, 5.2 * k);
 
-    // Номер расчётного сечения чуть ниже нижней грани рамки
-    if (isImportant || r.xMm - (idx > 0 ? data.rows[idx - 1].xMm : -999) >= 16 * k) {
-      addMText(doc, layers.labels, px, oy - 5 * k, String(r.index), 6.5 * k, {
-        attach: AttachmentPointType.TopCenter,
-        mask: true,
-      });
-    }
+    // Засечка на нижней оси X
+    addLine(doc, layers.grid, px, oy, px, oy - 4.5 * k, r.isMidpoint ? 40 : 7);
 
-    if (isImportant || (r.xMm - lastX_E >= minSpacingX && W - r.xMm >= minSpacingX * 0.8)) {
-      const lyE = oy + r.yE + 9 * k;
-      addMText(doc, layers.labels, px, lyE, fmtRu(r.E, 1), 6.8 * k, {
-        attach,
-        colorIdx: 5,
-        mask: true,
-      });
-      lastX_E = r.xMm;
+    // Номер КАЖДОЙ расчётной точки (т.1 .. т.N, сер. для середины утеплителя) в 3 ярусах без пропусков
+    const ptText = r.isMidpoint ? `т.${r.index} (сер.)` : `т.${r.index}`;
+    const ptReqGap = r.isMidpoint ? 36 * k : minAxisLabelGap;
+    let ptTier = 0;
+    for (let t = 0; t < ptTierLastX.length; t++) {
+      if (r.xMm - ptTierLastX[t] >= ptReqGap) {
+        ptTier = t;
+        break;
+      }
+      if (ptTierLastX[t] < ptTierLastX[ptTier]) ptTier = t;
     }
-    if (isImportant || (r.xMm - lastX_e >= minSpacingX && W - r.xMm >= minSpacingX * 0.8)) {
-      const lye = oy + r.y_e - 9 * k;
-      addMText(doc, layers.labels, px, lye, fmtRu(r.e, 1), 6.8 * k, {
-        attach: attachBot,
-        colorIdx: 30,
-        mask: true,
-      });
-      lastX_e = r.xMm;
+    ptTierLastX[ptTier] = r.xMm;
+    const ptY = oy - (6 + ptTier * 8.5) * k;
+    if (ptTier > 0) {
+      addLine(doc, layers.grid, px, oy - 4.5 * k, px, ptY + 0.5 * k, 8);
     }
-    if (isImportant || (r.xMm - lastX_t >= minSpacingX * 1.05 && W - r.xMm >= minSpacingX * 0.8)) {
-      const dyT = Math.abs(r.yT - r.yE) < 20 * k ? -9 * k : 9 * k;
-      addMText(doc, layers.labels, px, oy + r.yT + dyT, `${fmtRu(r.t, tempDec)}°`, 6.8 * k, {
-        attach: dyT > 0 ? attach : attachBot,
-        colorIdx: 1,
-        mask: true,
-      });
-      lastX_t = r.xMm;
+    addMText(doc, layers.labels, px, ptY, ptText, 5.8 * k, {
+      attach: AttachmentPointType.TopCenter,
+      colorIdx: r.isMidpoint ? 40 : 7,
+      mask: true,
+    });
+
+    // Значение координаты x (мм) КАЖДОЙ расчётной точки на оси X (в 2 ярусах без пропусков)
+    const xValText = fmtMm(r.xMm);
+    let xTier = 0;
+    for (let t = 0; t < 2; t++) {
+      if (r.xMm - xTierLastX[t] >= 20 * k) {
+        xTier = t;
+        break;
+      }
+      if (xTierLastX[t] < xTierLastX[xTier]) xTier = t;
     }
+    xTierLastX[xTier] = r.xMm;
+    const xLabelY = oy - (32 + xTier * 8.2) * k;
+    addMText(doc, layers.labels, px, xLabelY, xValText, 5.6 * k, {
+      attach: AttachmentPointType.TopCenter,
+      colorIdx: 8,
+      mask: true,
+    });
+
+    // Значение E(x) (Па) — 100% точек
+    const txtE = fmtRu(r.E, 1);
+    const posE = placeStaggeredLabel(
+      placedGraphLabels,
+      px,
+      oy + r.yE,
+      txtE,
+      6.0 * k,
+      1,
+      edgeMode,
+      k,
+      oy + 4 * k,
+      oy + H - 2 * k
+    );
+    if (Math.hypot(posE.x - px, posE.y - (oy + r.yE)) > 11 * k) {
+      addLine(doc, layers.grid, px, oy + r.yE, posE.x, posE.y, 5);
+    }
+    addMText(doc, layers.labels, posE.x, posE.y, txtE, 6.0 * k, {
+      attach: posE.attach,
+      colorIdx: 5,
+      mask: true,
+    });
+
+    // Значение e(x) (Па) — 100% точек
+    const txte = fmtRu(r.e, 1);
+    const pose = placeStaggeredLabel(
+      placedGraphLabels,
+      px,
+      oy + r.y_e,
+      txte,
+      6.0 * k,
+      -1,
+      edgeMode,
+      k,
+      oy + 4 * k,
+      oy + H - 2 * k
+    );
+    if (Math.hypot(pose.x - px, pose.y - (oy + r.y_e)) > 11 * k) {
+      addLine(doc, layers.grid, px, oy + r.y_e, pose.x, pose.y, 30);
+    }
+    addMText(doc, layers.labels, pose.x, pose.y, txte, 6.0 * k, {
+      attach: pose.attach,
+      colorIdx: 30,
+      mask: true,
+    });
+
+    // Значение t(x) (°C) — 100% точек
+    const txtt = `${fmtRu(r.t, tempDec)}°`;
+    const prefT: 1 | -1 = r.yT >= r.yE ? 1 : -1;
+    const post = placeStaggeredLabel(
+      placedGraphLabels,
+      px,
+      oy + r.yT,
+      txtt,
+      6.0 * k,
+      prefT,
+      edgeMode,
+      k,
+      oy + 4 * k,
+      oy + H - 2 * k
+    );
+    if (Math.hypot(post.x - px, post.y - (oy + r.yT)) > 11 * k) {
+      addLine(doc, layers.grid, px, oy + r.yT, post.x, post.y, 1);
+    }
+    addMText(doc, layers.labels, post.x, post.y, txtt, 6.0 * k, {
+      attach: post.attach,
+      colorIdx: 1,
+      mask: true,
+    });
   });
 
-  // 8. Заголовок, стороны, легенда и экспликация слоев
+  // 8. Заголовок, стороны, легенда, экспликация слоев и векторная таблица точек
   addMText(
     doc,
     layers.labels,
     ox + W / 2,
-    oy + H + 68 * k,
+    oy + H + 72 * k,
     `${meta.figNum} – ${meta.title}`,
     12 * k,
     { attach: AttachmentPointType.BottomCenter }
@@ -733,7 +1013,7 @@ function drawMoistureGraphBlock(
     doc,
     layers.labels,
     ox,
-    oy + H + 46 * k,
+    oy + H + 48 * k,
     `Внутри: tв = ${fmtRu(calc.internalConditions.t_v, 1)}°C, φв = ${calc.internalConditions.phi_v}%`,
     8 * k,
     { attach: AttachmentPointType.BottomLeft }
@@ -742,14 +1022,14 @@ function drawMoistureGraphBlock(
     doc,
     layers.labels,
     ox + W,
-    oy + H + 46 * k,
+    oy + H + 48 * k,
     meta.rightEnvLabel,
     8 * k,
     { attach: AttachmentPointType.BottomRight }
   );
 
   // Легенда линий под общей размерной линией
-  const legY = oy - 84 * k;
+  const legY = oy - 134 * k;
   const statusTxt = hasCond
     ? 'ВЫВОД: обнаружена зона возможной конденсации (e >= E) — требуется пароизоляция.'
     : 'ВЫВОД: условие e < E выполняется во всех сечениях — конденсация исключена.';
@@ -806,8 +1086,85 @@ function drawMoistureGraphBlock(
     );
   });
 
+  // 9. Полная векторная таблица всех расчётных точек (№ | Плоскость | x | t | E | e | Y_t | Y_E | Y_e)
+  const tblTitleY = expTopY - (66 + meta.strips.length * 13) * k;
+  addMText(
+    doc,
+    layers.labels,
+    ox,
+    tblTitleY,
+    'Таблица расчётных точек графика (координаты AutoCAD 1:1 и физические значения):',
+    8 * k,
+    { attach: AttachmentPointType.TopLeft }
+  );
+
+  const colDefs: Array<{ header: string; width: number; colorIdx?: number; align?: 'left' | 'center' }> = [
+    { header: '№', width: 26 * k, align: 'center' },
+    { header: 'Плоскость', width: 130 * k, align: 'left' },
+    { header: 'x, мм', width: 42 * k, align: 'center' },
+    { header: 't, °C', width: 44 * k, colorIdx: 1, align: 'center' },
+    { header: 'E, Па', width: 48 * k, colorIdx: 5, align: 'center' },
+    { header: 'e, Па', width: 48 * k, colorIdx: 30, align: 'center' },
+    { header: 'Y_t, мм', width: 46 * k, colorIdx: 1, align: 'center' },
+    { header: 'Y_E, мм', width: 46 * k, colorIdx: 5, align: 'center' },
+    { header: 'Y_e, мм', width: 46 * k, colorIdx: 30, align: 'center' },
+  ];
+  const tableWidth = colDefs.reduce((s, c) => s + c.width, 0);
+  const rowH = 14 * k;
+  const headerH = 16 * k;
+  const tblTopY = tblTitleY - 14 * k;
+  const tblBottomY = tblTopY - headerH - data.rows.length * rowH;
+
+  // Внешняя рамка таблицы и шапка
+  addRectPolyline(doc, layers.dimensions, ox, tblBottomY, tableWidth, headerH + data.rows.length * rowH, 0.5 * k);
+  addLine(doc, layers.dimensions, ox, tblTopY - headerH, ox + tableWidth, tblTopY - headerH);
+
+  let cx = ox;
+  colDefs.forEach((col, ci) => {
+    if (ci > 0) {
+      addLine(doc, layers.grid, cx, tblTopY, cx, tblBottomY);
+    }
+    addMText(doc, layers.labels, cx + col.width / 2, tblTopY - headerH / 2, col.header, 6.2 * k, {
+      attach: AttachmentPointType.MiddleCenter,
+      colorIdx: col.colorIdx ?? 7,
+    });
+    cx += col.width;
+  });
+
+  data.rows.forEach((r, ri) => {
+    const ryTop = tblTopY - headerH - ri * rowH;
+    const ryMid = ryTop - rowH / 2;
+    if (ri > 0) {
+      addLine(doc, layers.grid, ox, ryTop, ox + tableWidth, ryTop, 8);
+    }
+    const isCond = r.e >= r.E;
+    const planeLabel = (r.planeName || (r.isMidpoint ? 'Середина утеплителя' : `Сечение ${r.index}`)).slice(0, 28);
+    const cells: Array<{ val: string; colorIdx?: number }> = [
+      { val: `т.${r.index}`, colorIdx: isCond ? 1 : r.isMidpoint ? 40 : 7 },
+      { val: planeLabel, colorIdx: isCond ? 1 : 7 },
+      { val: fmtRu(r.xMm, 1) },
+      { val: fmtRu(r.t, tempDec), colorIdx: 1 },
+      { val: fmtRu(r.E, 1), colorIdx: 5 },
+      { val: fmtRu(r.e, 1), colorIdx: isCond ? 1 : 30 },
+      { val: fmtRu(r.yT, 2), colorIdx: 1 },
+      { val: fmtRu(r.yE, 2), colorIdx: 5 },
+      { val: fmtRu(r.y_e, 2), colorIdx: 30 },
+    ];
+    let cellX = ox;
+    colDefs.forEach((col, ci) => {
+      const c = cells[ci];
+      const tx = col.align === 'left' ? cellX + 4 * k : cellX + col.width / 2;
+      const attach = col.align === 'left' ? AttachmentPointType.MiddleLeft : AttachmentPointType.MiddleCenter;
+      addMText(doc, layers.labels, tx, ryMid, c.val, 5.8 * k, {
+        attach,
+        colorIdx: c.colorIdx ?? 7,
+      });
+      cellX += col.width;
+    });
+  });
+
   return {
-    totalWidthMm: W + 220 * k,
+    totalWidthMm: Math.max(W + 280 * k, tableWidth + 120 * k),
     frameWidthMm: W,
     frameHeightMm: H,
   };
@@ -880,7 +1237,7 @@ export function buildMoistureGraphDxfBuffer(
   settings: Partial<AutoCadScaleSettings> = {}
 ): Uint8Array {
   const doc = buildMoistureGraphCadDocument(calc, target, settings);
-  const buf = new Uint8Array(4 * 1024 * 1024);
+  const buf = new Uint8Array(6 * 1024 * 1024);
   const ret = DxfWriter.writeToStream(buf, doc, false) as unknown;
   let written = typeof ret === 'number' && ret > 0 ? ret : buf.indexOf(0);
   if (written < 0) written = buf.length;

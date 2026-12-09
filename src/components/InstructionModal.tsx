@@ -303,6 +303,20 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
                   векторных чертежей и файлов <strong className="text-cyan-300">.dwg для AutoCAD 2024</strong>.
                 </p>
 
+                {/* Подсказка: инструкция всегда доступна в боковом меню */}
+                <div
+                  data-testid="instruction-sidemenu-notice"
+                  className="p-3.5 rounded-xl bg-blue-950/40 border border-blue-500/40 flex items-start gap-2.5 text-xs"
+                >
+                  <BookOpen className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
+                  <p className="text-blue-100/90">
+                    <strong className="text-white">Инструкция всегда под рукой:</strong> даже если вы
+                    закроете это окно или отключите автопоказ при запуске, её в любой момент можно
+                    открыть повторно в боковом меню:{' '}
+                    <strong className="text-cyan-300">«Меню» ☰ → «Инструкция пользователя»</strong>.
+                  </p>
+                </div>
+
                 {/* Важное предупреждение перед нажатием «Рассчитать» */}
                 <div
                   data-testid="instruction-precalc-warning"
@@ -317,13 +331,19 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
                     <strong className="text-white">«Подвал»</strong>) вы можете свободно подбирать
                     данные в черновике сколько угодно раз. После нажатия{' '}
                     <strong className="text-white">«Рассчитать»</strong> сам шифр и базовая
-                    геометрия подвала фиксируются за вашим ключом. При этом{' '}
+                    геометрия подвала фиксируются за вашим ключом.{' '}
+                    <strong className="text-rose-300">
+                      Послойный состав конструкций изменять нельзя
+                    </strong>{' '}
+                    (он жёстко задан шифром задания). При этом{' '}
                     <strong className="text-emerald-300">
-                      условия эксплуатации (А/Б), толщины утеплителя, пароизоляция, плитка в бассейне,
-                      коэффициенты α, слои, длины труб и данные студента остаются открытыми для
+                      условия эксплуатации (А/Б), толщина утеплителя δут, пароизоляция, плитка в
+                      бассейне, коэффициенты α, длины труб и данные студента остаются открытыми для
                       редактирования!
                     </strong>{' '}
-                    Полный список см. во вкладке{' '}
+                    Если нужно поправить зафиксированный параметр, отправьте{' '}
+                    <strong className="text-white">«Запрос на изменение»</strong> администратору из
+                    бокового меню ☰. Полный список см. во вкладке{' '}
                     <button
                       type="button"
                       onClick={() => setActiveSection('after_calc')}
@@ -514,19 +534,14 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
                           <td className="py-2 px-3 text-slate-300"><span className="font-mono">Rт</span>, <span className="font-mono">tв.п</span>, <span className="font-mono">t(x), E(x), e(x)</span>, чертежи, AutoCAD</td>
                         </tr>
                         <tr>
-                          <td className="py-2 px-3 font-semibold text-white">Коэффициенты λ и μ утеплителя и слоёв</td>
+                          <td className="py-2 px-3 font-semibold text-white">Коэффициенты λ и μ основного утеплителя</td>
                           <td className="py-2 px-3">Редактор «Параметры» (☰ → «Параметры» или кнопка на вкладке)</td>
-                          <td className="py-2 px-3 text-slate-300">Теплопроводность, паропроницаемость, плотность <span className="font-mono">ρ</span>, теплоусвоение <span className="font-mono">s</span></td>
+                          <td className="py-2 px-3 text-slate-300">Теплопроводность и паропроницаемость утеплителя (послойный состав не редактируется)</td>
                         </tr>
                         <tr>
                           <td className="py-2 px-3 font-semibold text-white">Пароизоляция (добавить / убрать / ручной Rп или μ)</td>
                           <td className="py-2 px-3">Вкладки «2. Стена», «3. Покрытие» (блок пароизоляции) и «Параметры»</td>
                           <td className="py-2 px-3 text-slate-300">Влажностный режим, <span className="font-mono">ΣRп</span>, устранение зоны конденсации</td>
-                        </tr>
-                        <tr>
-                          <td className="py-2 px-3 font-semibold text-white">Состав слоёв (редактирование, вставка, удаление)</td>
-                          <td className="py-2 px-3">Редактор «Параметры» → вкладки «Стена» / «Покрытие»</td>
-                          <td className="py-2 px-3 text-slate-300">Полный пересчёт таблицы слоёв, разрезов и графиков</td>
                         </tr>
                         <tr>
                           <td className="py-2 px-3 font-semibold text-white">Коэффициенты αв, αн, n, Δtн, Rнорм, r (коэф. однородности)</td>
@@ -615,13 +630,24 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
                   </div>
                 </div>
 
-                {/* Что фиксируется */}
-                <div className="rounded-xl border border-rose-700/40 bg-rose-950/20 p-4 space-y-2 text-xs">
+                {/* Что фиксируется и что нельзя изменять */}
+                <div
+                  data-testid="instruction-locked-list"
+                  className="rounded-xl border border-rose-700/40 bg-rose-950/20 p-4 space-y-2 text-xs"
+                >
                   <div className="flex items-center gap-2 font-bold text-rose-300 text-sm">
                     <Lock className="w-4 h-4" />
-                    <span>Что ФИКСИРУЕТСЯ после нажатия «Рассчитать» (для обычных ключей)</span>
+                    <span>Что НЕЛЬЗЯ изменять / фиксируется после нажатия «Рассчитать»</span>
                   </div>
-                  <ul className="list-disc pl-5 space-y-1 text-slate-300">
+                  <ul className="list-disc pl-5 space-y-1.5 text-slate-300">
+                    <li>
+                      <strong className="text-rose-200">Послойный состав конструкций (стена, покрытие, ПТП):</strong>{' '}
+                      <strong className="text-white">изменять нельзя</strong> — перечень, порядок и
+                      материалы слоёв жёстко определяются шифром задания и закрыты от редактирования
+                      (доступны только администратору / по мастер-лицензии). Исключения: толщина
+                      основного утеплителя <span className="font-mono">δут</span>, добавление/замена
+                      пароизоляции и замена линолеума на плитку в бассейне.
+                    </li>
                     <li>
                       <strong className="text-white">Ключ «Шифр»:</strong> сам шифр задания (тип
                       здания, город, этажность <span className="font-mono">N</span>, коды{' '}
@@ -635,6 +661,12 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
                       <span className="font-mono">Hпод</span>, отметки углов{' '}
                       <span className="font-mono">h₁…h₄</span>, выбор активных наружных стен,
                       диаметры, тип изоляции и температуры теплоносителя трубопроводов.
+                    </li>
+                    <li className="text-sky-200">
+                      <strong className="text-sky-300">Нужно исправить зафиксированный параметр?</strong>{' '}
+                      Откройте <strong className="text-white">«Меню» ☰ → «Запрос на изменение»</strong>{' '}
+                      (или нажмите кнопку в окне ключей доступа), укажите что и на какое значение
+                      поменять — администратор получит уведомление и внесёт правки по вашей лицензии.
                     </li>
                     <li className="text-amber-200">
                       <strong className="text-amber-300">Мастер-лицензия:</strong> НЕ фиксирует
@@ -822,11 +854,11 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
                         <td className="py-2 px-3 font-mono text-slate-400">текст</td>
                         <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
                       </tr>
-                      <tr>
-                        <td className="py-2 px-3 font-semibold text-white">Слои стены / покрытия / ПТП</td>
-                        <td className="py-2 px-3">«Параметры» → «Слои конструкции» (изменить δ, λ, μ, ρ, s, добавить/удалить слой, выбрать из каталога материалов)</td>
+                      <tr className="bg-rose-950/15">
+                        <td className="py-2 px-3 font-semibold text-rose-200">Послойный состав стены / покрытия / ПТП</td>
+                        <td className="py-2 px-3 text-slate-300">Нельзя изменять (задан шифром и закрыт от редактирования). Если требуется правка — отправьте «Запрос на изменение» администратору (☰)</td>
                         <td className="py-2 px-3 font-mono text-slate-400">мм, Вт/(м·°С), мг/(м·ч·Па)</td>
-                        <td className="py-2 px-3 text-emerald-400 font-semibold">Да</td>
+                        <td className="py-2 px-3 text-rose-400 font-semibold">Нет (закрыто)</td>
                       </tr>
                       <tr>
                         <td className="py-2 px-3 font-semibold text-white">Толщина утеплителя δут</td>
@@ -954,6 +986,16 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
                       <strong className="text-white">«Скачать .DXF»</strong> — резервный текстовый ASCII DXF (<span className="font-mono">AC1032</span>) для старых версий, NanoCAD или КОМПАС-3D.
                     </li>
                   </ul>
+                  <p className="text-[11px] text-slate-300">
+                    В каждый <span className="font-mono text-cyan-300">.dwg</span> автоматически
+                    добавляются: стрелки и полные подписи всех трёх осей (
+                    <span className="font-mono">Температура t, °C</span>,{' '}
+                    <span className="font-mono">Упругость / парц. давление пара E, e, Па</span>,{' '}
+                    <span className="font-mono">Координата x, мм</span>), значения всех делений,
+                    номера всех расчётных точек (<span className="font-mono">т.1…т.N</span>),
+                    подписи значений <span className="font-mono">t, E, e</span> в каждой точке с
+                    выносками без наложений, а также векторная таблица всех точек под легендой.
+                  </p>
                   <p className="text-[11px] text-slate-400">
                     После открытия .dwg в AutoCAD 2024 выполните двойной клик колёсиком мыши (команда <span className="font-mono text-white">ПОКАЗАТЬ → Границы / ZOOM Extents</span>), чтобы весь чертёж встал по центру экрана.
                   </p>
@@ -1125,8 +1167,51 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
             {/* ================= 9. FAQ И АВТОР ================= */}
             {activeSection === 'faq' && (
               <div className="space-y-5" data-testid="instruction-content-faq">
+                {/* Карточка разработчика — НА ПЕРВОМ МЕСТЕ */}
+                <div
+                  data-testid="faq-author-card"
+                  className="p-4 rounded-xl bg-gradient-to-r from-blue-950/70 via-slate-950 to-indigo-950/60 border border-blue-500/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg"
+                >
+                  <div className="space-y-0.5 text-xs">
+                    <div className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold">
+                      Разработчик приложения и поддержка
+                    </div>
+                    <div className="text-sm sm:text-base font-bold text-white">{contact.fullName}</div>
+                    <div className="text-slate-300">
+                      {contact.university}
+                      {contact.groupName ? (
+                        <>
+                          {' '}· группа <span className="font-mono text-white">{contact.groupName}</span>
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+                  <a
+                    href={telegramUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="faq-author-telegram-link"
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow transition shrink-0"
+                  >
+                    <span>Telegram: {contact.telegram}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+
                 <div className="space-y-2.5 text-xs">
                   {[
+                    [
+                      'Где снова открыть эту инструкцию, если я её закрыл?',
+                      'Инструкция всегда доступна в боковом меню: нажмите кнопку «Меню» ☰ в правом верхнем углу экрана и выберите «Инструкция пользователя».',
+                    ],
+                    [
+                      'Можно ли изменить послойный состав стены, покрытия или ПТП?',
+                      'Нет, послойный состав конструкций нельзя изменять — он жёстко задан вашим шифром задания и закрыт от редактирования. Вы можете менять толщину основного утеплителя δут, добавлять/настраивать пароизоляцию и (для бассейна) менять параметры керамической плитки. Если нужна правка слоёв — отправьте «Запрос на изменение» администратору через меню ☰.',
+                    ],
+                    [
+                      'Как попросить администратора изменить зафиксированный шифр или параметры подвала?',
+                      'Откройте боковое меню «Меню» ☰ → «Запрос на изменение» (или нажмите соответствующую кнопку в окне ключей). Выберите нужные параметры, укажите желаемые значения и отправьте заявку: она сохранится в списке изменений, подсветит вашу лицензию у администратора, а после отправки вы сможете в 1 клик продублировать уведомление в Telegram или на почту.',
+                    ],
                     [
                       'Почему я нажал «Рассчитать», а преподаватель сказал сменить условия А на Б?',
                       'Переключите режим прямо на вкладке «1. Шифр» (кнопки «Авто / А / Б» и «Условия ПТП: Авто / А / Б») или в редакторе «Параметры». Условия эксплуатации НЕ блокируются после расчёта и сразу пересчитывают всю работу.',
@@ -1148,8 +1233,8 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
                       'Откройте вкладку «5. Подвал» — там автоматически подставлена керамическая плитка (δ = 12 мм, λ = 0,81, μ = 0,012) вместо линолеума. Переключатель и все 3 значения можно менять даже после нажатия кнопки «Рассчитать».',
                     ],
                     [
-                      'Как получить ключ доступа или сбросить ошибочно зафиксированный шифр?',
-                      'Напишите разработчику в Telegram (контакт ниже) и укажите ваш ключ или ФИО.',
+                      'Как получить ключ доступа или связаться с автором?',
+                      'Напишите разработчику в Telegram (контакт в самом верху этого раздела) и укажите ваш ключ или ФИО.',
                     ],
                   ].map(([q, a], idx) => (
                     <div key={idx} className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
@@ -1158,29 +1243,6 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
                     </div>
                   ))}
                 </div>
-
-                {/* Карточка автора */}
-                <div className="p-4 rounded-xl bg-gradient-to-r from-blue-950/60 via-slate-950 to-indigo-950/50 border border-blue-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-0.5 text-xs">
-                    <div className="text-[10px] uppercase tracking-wider text-blue-300 font-semibold">
-                      Разработчик приложения и поддержка
-                    </div>
-                    <div className="text-sm font-bold text-white">{contact.fullName}</div>
-                    <div className="text-slate-300">
-                      {contact.university} · группа <span className="font-mono text-white">{contact.groupName}</span>
-                    </div>
-                  </div>
-                  <a
-                    href={telegramUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    data-testid="faq-author-telegram-link"
-                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shadow transition shrink-0"
-                  >
-                    <span>Telegram: {contact.telegram}</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </a>
-                </div>
               </div>
             )}
           </main>
@@ -1188,15 +1250,23 @@ export const InstructionModal: React.FC<InstructionModalProps> = ({
 
         {/* Подвал модалки */}
         <footer className="px-4 sm:px-6 py-3 bg-slate-950/90 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
-          <label className="inline-flex items-center gap-2 text-xs text-slate-400 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={dontShowAgain}
-              onChange={(e) => handleToggleDontShow(e.target.checked)}
-              className="w-4 h-4 rounded accent-blue-600 cursor-pointer"
-            />
-            <span>Больше не показывать автоматически при запуске</span>
-          </label>
+          <div className="space-y-0.5">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={dontShowAgain}
+                onChange={(e) => handleToggleDontShow(e.target.checked)}
+                className="w-4 h-4 rounded accent-blue-600 cursor-pointer"
+              />
+              <span>Больше не показывать автоматически при запуске</span>
+            </label>
+            <div
+              data-testid="instruction-footer-sidemenu-hint"
+              className="text-[11px] text-slate-400 pl-6"
+            >
+              Инструкция всегда доступна в боковом меню: <strong className="text-cyan-300">«Меню» ☰ → «Инструкция пользователя»</strong>
+            </div>
+          </div>
 
           <div className="flex items-center justify-between sm:justify-end gap-2">
             {prevSection && (

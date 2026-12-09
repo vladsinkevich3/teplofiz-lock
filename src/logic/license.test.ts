@@ -24,7 +24,27 @@ import {
   upsertLocalAdminLicense,
   verifyAdminPanelPassword,
   isWordExportLicensed,
+  generateLicenseKey,
+  detectLicenseCategoryFromKey,
+  normalizeOptionalTelegram,
+  normalizeOptionalPhone,
 } from './license';
+import ExcelJS from 'exceljs';
+import {
+  buildLicensesTextExport,
+  buildLicensesExcelBuffer,
+} from '../export/adminLicensesExport';
+import {
+  applyChangeRequestToCipher,
+  applyChangeRequestToBasement,
+  createLocalChangeRequest,
+  getLocalChangeRequests,
+  resolveLocalChangeRequest,
+  deleteLocalChangeRequest,
+  buildAdminTelegramNotifyUrl,
+  buildAdminMailtoNotifyUrl,
+  ADMIN_NOTIFICATION_EMAIL,
+} from './changeRequests';
 import JSZip from 'jszip';
 import { PDF_REFERENCE_CIPHER } from './decodeCipher';
 import { calculateCoursework } from './calculations';
@@ -425,4 +445,152 @@ test('Архив лицензий: скрытие без отключения, �
   assert.equal(restored.cipherSnapshot?.cityCode, 'Г27');
 });
 
+test('Группы лицензий (Теплофизика и Экология на E), необязательные Telegram/телефон и отдельный экспорт TXT/XLSX', async () => {
+  installMemoryLocalStorage();
 
+  // 1. Нормализация контактов и автоопределение группы по ключу
+  assert.equal(normalizeOptionalTelegram(''), '');
+  assert.equal(normalizeOptionalTelegram('  '), '');
+  assert.equal(normalizeOptionalTelegram('eco_user_26'), '@eco_user_26');
+  assert.equal(normalizeOptionalTelegram('https://t.me/eco_link?start=1'), '@eco_link');
+  assert.equal(normalizeOptionalPhone(''), '');
+  assert.equal(normalizeOptionalPhone('  +375 (29) 123-45-67 '), '+375 (29) 123-45-67');
+
+  assert.equal(detectLicenseCategoryFromKey('ECIPH-1234-5678-ABCD'), 'ecology');
+  assert.equal(detectLicenseCategoryFromKey('EBASE-1234-5678-ABCD'), 'ecology');
+  assert.equal(detectLicenseCategoryFromKey('CIPH-1234-5678-ABCD'), 'thermophysics');
+  assert.equal(detectLicenseCategoryFromKey('BASE-1234-5678-ABCD'), 'thermophysics');
+  assert.equal(detectLicenseCategoryFromKey('CUSTOM-KEY', 'ecology'), 'ecology');
+
+  assert.ok(generateLicenseKey('cipher', 'ecology').startsWith('ECIPH-'));
+  assert.ok(generateLicenseKey('basement', 'ecology').startsWith('EBASE-'));
+  assert.ok(generateLicenseKey('cipher', 'thermophysics').startsWith('CIPH-'));
+  assert.ok(generateLicenseKey('basement', 'thermophysics').startsWith('BASE-'));
+
+  // 2. Создание пары Теплофизика БЕЗ контактов (необязательные поля пустые)
+  const thermoPair = await createLocalLicensePair('Петров П. П.', 'гр. 11001122');
+  assert.equal(thermoPair.cipher.category, 'thermophysics');
+  assert.ok(thermoPair.cipher.keyCode.startsWith('CIPH-'));
+  assert.ok(thermoPair.basement.keyCode.startsWith('BASE-'));
+  assert.equal(thermoPair.cipher.telegram || '', '');
+  assert.equal(thermoPair.cipher.phone || '', '');
+
+  // 3. Создание пары Экология С контактами Telegram и телефоном
+  const ecoPair = await createLocalLicensePair('Экологова А. С.', 'гр. 22003344', {
+    category: 'ecology',
+    telegram: 'eco_student',
+    phone: '+375291234567',
+  });
+  assert.equal(ecoPair.cipher.category, 'ecology');
+  assert.equal(ecoPair.basement.category, 'ecology');
+  assert.ok(ecoPair.cipher.keyCode.startsWith('E'), 'Ключ экологии (шифр) должен начинаться на E');
+  assert.ok(ecoPair.basement.keyCode.startsWith('E'), 'Ключ экологии (подвал) должен начинаться на E');
+  assert.equal(ecoPair.cipher.telegram, '@eco_student');
+  assert.equal(ecoPair.cipher.phone, '+375291234567');
+
+  // 4. Экспорт в TXT и отдельный Excel (.xlsx) с 4 листами
+  const req = createLocalChangeRequest({
+    keyHash: ecoPair.cipher.keyHash,
+    pairId: ecoPair.cipher.pairId,
+    scope: 'cipher',
+    requesterName: 'Экологова А. С.',
+    requesterContact: '@eco_student',
+    changes: [
+      {
+        fieldKey: 'cityCode',
+        fieldLabel: 'Город строительства',
+        currentValue: 'Г15 (Верхнедвинск)',
+        requestedValue: 'Г1 (Минск)',
+      },
+    ],
+    comment: 'Уточнение преподавателя',
+  });
+
+  const allRecords = getAllLocalManagedLicenses();
+  const txt = buildLicensesTextExport(allRecords, [req]);
+  assert.ok(txt.includes('ТЕПЛОФИЗИКА'));
+  assert.ok(txt.includes('ЭКОЛОГИЯ'));
+  assert.ok(txt.includes('Петров П. П.'));
+  assert.ok(txt.includes('Экологова А. С.'));
+  assert.ok(txt.includes('@eco_student'));
+  assert.ok(txt.includes('+375291234567'));
+  assert.ok(txt.includes(ecoPair.cipher.keyCode));
+  assert.ok(txt.includes('Г1 (Минск)'));
+
+  const xlsxBytes = await buildLicensesExcelBuffer(allRecords, [req]);
+  assert.ok(xlsxBytes.byteLength > 5000);
+  const wb = new ExcelJS.Workbook();
+  const ab = xlsxBytes.buffer.slice(xlsxBytes.byteOffset, xlsxBytes.byteOffset + xlsxBytes.byteLength) as ArrayBuffer;
+  await wb.xlsx.load(ab);
+  const sheetNames = wb.worksheets.map((w) => w.name);
+  assert.deepEqual(sheetNames, ['Все лицензии', 'Теплофизика', 'Экология', 'История изменений']);
+  assert.ok(wb.getWorksheet('Экология')!.rowCount >= 2);
+  assert.ok(wb.getWorksheet('История изменений')!.rowCount >= 2);
+});
+
+test('Запросы пользователей на изменение: авто-применение шифра/подвала, журнал и ссылки уведомлений', () => {
+  installMemoryLocalStorage();
+
+  // 1. Авто-применение к шифру (включая lookup Record для CITIES_DATA и BUILDING_TYPES)
+  const cipherRes = applyChangeRequestToCipher(PDF_REFERENCE_CIPHER, [
+    { fieldKey: 'cityCode', fieldLabel: 'Город', currentValue: 'Г15', requestedValue: 'Г1 (Минск)' },
+    { fieldKey: 'buildingTypeId', fieldLabel: 'Тип здания', currentValue: 'Административное', requestedValue: 'Жилое' },
+    { fieldKey: 'wallCode', fieldLabel: 'Стена', currentValue: 'С13', requestedValue: 'C5' },
+    { fieldKey: 'floorsCount', fieldLabel: 'Этажность', currentValue: '3', requestedValue: '9' },
+  ]);
+  assert.equal(cipherRes.appliedCount, 4);
+  assert.equal(cipherRes.manualLabels.length, 0);
+  assert.equal(cipherRes.shouldUnlock, false);
+  assert.equal(cipherRes.nextCipher.cityCode, 'Г1');
+  assert.equal(cipherRes.nextCipher.buildingTypeId, 'residential');
+  assert.equal(cipherRes.nextCipher.buildingType, 'Жилое');
+  assert.equal(cipherRes.nextCipher.wallCode, 'С5');
+  assert.equal(cipherRes.nextCipher.floorsCount, 9);
+
+  // Снятие фиксации шифра
+  const unlockRes = applyChangeRequestToCipher(PDF_REFERENCE_CIPHER, [
+    { fieldKey: 'unlock_cipher', fieldLabel: 'Снять фиксацию', currentValue: 'Да', requestedValue: 'Снять' },
+  ]);
+  assert.equal(unlockRes.shouldUnlock, true);
+
+  // 2. Авто-применение к подвалу
+  const baseRes = applyChangeRequestToBasement(
+    { basementPlan: { floorArea: 300, longSide: 20 } },
+    [
+      { fieldKey: 'basementPlan.floorArea', fieldLabel: 'Площадь Fпол', currentValue: '300', requestedValue: '425,5' },
+      { fieldKey: 'basementPlan.longSide', fieldLabel: 'Длина L', currentValue: '20', requestedValue: '25.5' },
+    ]
+  );
+  assert.equal(baseRes.appliedCount, 2);
+  assert.equal(baseRes.nextOverrides.basementPlan?.floorArea, 425.5);
+  assert.equal(baseRes.nextOverrides.basementPlan?.longSide, 25.5);
+
+  // 3. CRUD локальной истории
+  const created = createLocalChangeRequest({
+    keyHash: 'a'.repeat(64),
+    pairId: 'pair_test_1',
+    scope: 'cipher',
+    requesterName: 'Иванов И.',
+    requesterContact: '@ivanov',
+    changes: [{ fieldKey: 'wallCode', fieldLabel: 'Стена', currentValue: 'С1', requestedValue: 'С8' }],
+  });
+  assert.equal(created.status, 'pending');
+  assert.equal(getLocalChangeRequests().length, 1);
+
+  const resolved = resolveLocalChangeRequest(created.id, 'approved', {
+    adminNote: 'Применено',
+    appliedAutomatically: true,
+  });
+  assert.equal(resolved?.status, 'approved');
+  assert.equal(resolved?.appliedAutomatically, true);
+  assert.ok(resolved?.resolvedAt);
+
+  // 4. Ссылки уведомлений (Telegram & Email)
+  const tgUrl = buildAdminTelegramNotifyUrl(created, '@w_e_r_t_y_1');
+  assert.ok(tgUrl.startsWith('https://t.me/w_e_r_t_y_1?text='));
+  const mailUrl = buildAdminMailtoNotifyUrl(created, ADMIN_NOTIFICATION_EMAIL);
+  assert.ok(mailUrl.startsWith(`mailto:${ADMIN_NOTIFICATION_EMAIL}?subject=`));
+
+  deleteLocalChangeRequest(created.id);
+  assert.equal(getLocalChangeRequests().length, 0);
+});

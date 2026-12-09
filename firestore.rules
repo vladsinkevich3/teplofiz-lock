@@ -43,6 +43,14 @@ service cloud.firestore {
       return scope == 'cipher' || scope == 'basement';
     }
 
+    function isValidCategory(cat) {
+      return cat == 'thermophysics' || cat == 'ecology';
+    }
+
+    function isValidRequestStatus(st) {
+      return st == 'pending' || st == 'approved' || st == 'rejected';
+    }
+
     function isAdmin() {
       return isVerifiedUser() && (
         request.auth.token.email == 'vladsinkevich3@gmail.com' ||
@@ -62,7 +70,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'keyHash', 'keyCode', 'ownerName', 'scope', 'pairId',
-          'active', 'notes', 'isBuiltIn', 'archived', 'isMaster',
+          'active', 'notes', 'telegram', 'phone', 'category',
+          'isBuiltIn', 'archived', 'isMaster',
           'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keyHash == keyHash
@@ -73,6 +82,9 @@ service cloud.firestore {
         && isValidPairId(data.pairId)
         && data.active is bool
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && (!('telegram' in data) || (data.telegram is string && data.telegram.size() <= 65))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+        && (!('category' in data) || isValidCategory(data.category))
         && (!('isBuiltIn' in data) || data.isBuiltIn is bool)
         && (!('archived' in data) || data.archived is bool)
         && (!('isMaster' in data) || data.isMaster is bool)
@@ -89,8 +101,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'keyHash', 'scope', 'pairId', 'active', 'activated',
           'activatedAt', 'locked', 'lockedAt', 'rawCipherPreview',
-          'cipherSnapshot', 'basementOverrides', 'isMaster', 'adminRevision',
-          'createdBy', 'createdAt', 'updatedAt'
+          'cipherSnapshot', 'basementOverrides', 'isMaster', 'category',
+          'adminRevision', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keyHash == keyHash
         && isValidKeyHash(data.keyHash)
@@ -105,8 +117,50 @@ service cloud.firestore {
         && (!('cipherSnapshot' in data) || data.cipherSnapshot == null || data.cipherSnapshot is map)
         && (!('basementOverrides' in data) || data.basementOverrides == null || data.basementOverrides is map)
         && (!('isMaster' in data) || data.isMaster is bool)
+        && (!('category' in data) || isValidCategory(data.category))
         && data.adminRevision is number && data.adminRevision >= 0
         && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChangeItem(item) {
+      return item is map
+        && item.keys().hasAll(['fieldKey', 'fieldLabel', 'currentValue', 'requestedValue'])
+        && item.keys().hasOnly(['fieldKey', 'fieldLabel', 'currentValue', 'requestedValue'])
+        && item.fieldKey is string && item.fieldKey.size() >= 1 && item.fieldKey.size() <= 64
+        && item.fieldLabel is string && item.fieldLabel.size() >= 1 && item.fieldLabel.size() <= 120
+        && item.currentValue is string && item.currentValue.size() <= 250
+        && item.requestedValue is string && item.requestedValue.size() >= 1 && item.requestedValue.size() <= 250;
+    }
+
+    function isValidChangeRequest(data, requestId) {
+      return data.keys().hasAll([
+          'id', 'keyHash', 'pairId', 'scope', 'status', 'changes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'keyHash', 'pairId', 'scope', 'status',
+          'requesterName', 'requesterContact', 'changes', 'comment',
+          'adminNote', 'appliedAutomatically', 'resolvedBy', 'resolvedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == requestId
+        && isValidPairId(data.id)
+        && isValidKeyHash(data.keyHash)
+        && isValidPairId(data.pairId)
+        && isValidScope(data.scope)
+        && isValidRequestStatus(data.status)
+        && (!('requesterName' in data) || (data.requesterName is string && data.requesterName.size() <= 120))
+        && (!('requesterContact' in data) || (data.requesterContact is string && data.requesterContact.size() <= 100))
+        && data.changes is list
+        && data.changes.size() >= 1
+        && data.changes.size() <= 15
+        && isValidChangeItem(data.changes[0])
+        && (!('comment' in data) || (data.comment is string && data.comment.size() <= 500))
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300))
+        && (!('appliedAutomatically' in data) || data.appliedAutomatically is bool)
+        && (!('resolvedBy' in data) || data.resolvedBy == null || isValidId(data.resolvedBy))
+        && (!('resolvedAt' in data) || data.resolvedAt == null || data.resolvedAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -250,7 +304,7 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
-    // 6. Admin-Only License Metadata (PII + Plaintext Key Codes)
+    // 6. Admin-Only License Metadata (PII + Plaintext Key Codes + Optional Telegram/Phone + Category)
     match /admin_licenses/{keyHash} {
       allow get: if isVerifiedUser() && isValidKeyHash(keyHash) && isAdmin();
       allow list: if isVerifiedUser() && isAdmin();
@@ -271,7 +325,10 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'active', 'notes', 'archived', 'isMaster', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'ownerName', 'active', 'notes', 'telegram', 'phone', 'category',
+          'archived', 'isMaster', 'updatedAt'
+        ])
         && isAdmin();
       allow delete: if isVerifiedUser() && isValidKeyHash(keyHash) && isAdmin();
     }
@@ -295,7 +352,7 @@ service cloud.firestore {
           (isVerifiedUser() && isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'active', 'activated', 'activatedAt', 'locked', 'lockedAt',
             'rawCipherPreview', 'cipherSnapshot', 'basementOverrides',
-            'isMaster', 'adminRevision', 'updatedAt'
+            'isMaster', 'category', 'adminRevision', 'updatedAt'
           ]))
           || isActivateAction()
           || isLockCipherAction()
@@ -334,6 +391,50 @@ service cloud.firestore {
         && incoming().updatedBy == request.auth.uid
         && incoming().updatedAt == request.time;
       allow delete: if docId == 'creator_contact' && isVerifiedUser() && isAdmin();
+    }
+
+    // 9. License Parameter Change Requests & Audit History
+    // User creation is capability-guarded by an existing, active 256-bit SHA-256 keyHash in /licenses.
+    // Admins may also log already-resolved manual edits directly into history.
+    // All reads (get/list), updates (approve/reject), and deletes are strictly admin-only (PII isolation).
+    match /change_requests/{requestId} {
+      allow get: if isVerifiedUser() && isValidPairId(requestId) && isAdmin();
+      allow list: if isVerifiedUser() && isAdmin();
+      allow create: if isValidPairId(requestId)
+        && isValidChangeRequest(incoming(), requestId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/licenses/$(incoming().keyHash))
+        && (
+          (
+            isVerifiedUser()
+            && isAdmin()
+            && get(/databases/$(database)/documents/licenses/$(incoming().keyHash)).data.pairId == incoming().pairId
+          )
+          || (
+            incoming().status == 'pending'
+            && (!('adminNote' in incoming()) || incoming().adminNote == '')
+            && (!('appliedAutomatically' in incoming()) || incoming().appliedAutomatically == false)
+            && (!('resolvedBy' in incoming()) || incoming().resolvedBy == null)
+            && (!('resolvedAt' in incoming()) || incoming().resolvedAt == null)
+            && get(/databases/$(database)/documents/licenses/$(incoming().keyHash)).data.active == true
+            && get(/databases/$(database)/documents/licenses/$(incoming().keyHash)).data.pairId == incoming().pairId
+          )
+        );
+      allow update: if isVerifiedUser()
+        && isValidPairId(requestId)
+        && isValidChangeRequest(incoming(), requestId)
+        && incoming().id == existing().id
+        && incoming().keyHash == existing().keyHash
+        && incoming().pairId == existing().pairId
+        && incoming().scope == existing().scope
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'adminNote', 'appliedAutomatically', 'resolvedBy', 'resolvedAt', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isVerifiedUser() && isValidPairId(requestId) && isAdmin();
     }
   }
 }

@@ -28,6 +28,7 @@ import { MaterialsCatalogModal } from './components/MaterialsCatalogModal';
 import { InstructionModal } from './components/InstructionModal';
 import { NormativeWarningBanner } from './components/NormativeWarningBanner';
 import { LicenseModal } from './components/LicenseModal';
+import { ChangeRequestModal } from './components/ChangeRequestModal';
 import {
   AdminLicensesTab,
   AdminWorkspaceEditRequest,
@@ -204,6 +205,8 @@ export default function App() {
   const [isOverridesEditorOpen, setIsOverridesEditorOpen] = useState<boolean>(false);
   const [isLicenseModalOpen, setIsLicenseModalOpen] = useState<boolean>(false);
   const [licenseModalScope, setLicenseModalScope] = useState<LicenseScope>('cipher');
+  const [isChangeRequestModalOpen, setIsChangeRequestModalOpen] = useState<boolean>(false);
+  const [changeRequestScope, setChangeRequestScope] = useState<LicenseScope>('cipher');
   const [isInstructionModalOpen, setIsInstructionModalOpen] = useState<boolean>(() => {
     try {
       if (typeof window !== 'undefined' && window.location.hash.toLowerCase() === '#admin') {
@@ -1353,6 +1356,10 @@ export default function App() {
         isMasterMode={isMasterMode}
         isExcelUnlocked={isExcelLicensed}
         onOpenLicenseModal={openLicenseModal}
+        onOpenChangeRequest={(scope) => {
+          setChangeRequestScope(scope ?? (activeTab === 'basement' ? 'basement' : 'cipher'));
+          setIsChangeRequestModalOpen(true);
+        }}
         onRequireCipherLicense={requireCipherLicense}
         onSecretAdminTrigger={openHiddenAdminTab}
       />
@@ -1645,6 +1652,21 @@ export default function App() {
         initialScope={licenseModalScope}
         onClose={() => setIsLicenseModalOpen(false)}
         onSuccess={handleLicenseActivated}
+        onOpenChangeRequest={(scope) => {
+          setChangeRequestScope(scope);
+          setIsChangeRequestModalOpen(true);
+        }}
+      />
+
+      {/* Модальное окно запроса администратору на изменение параметров лицензии */}
+      <ChangeRequestModal
+        isOpen={isChangeRequestModalOpen}
+        onClose={() => setIsChangeRequestModalOpen(false)}
+        defaultScope={changeRequestScope}
+        cipher={cipher}
+        basementOverrides={cipher.overrides}
+        creatorInfo={creatorInfo}
+        onOpenLicenseModal={() => openLicenseModal(changeRequestScope)}
       />
 
       {/* Модальное окно ввода пароля для экспорта Excel (.xlsx) или Word (.docx) */}

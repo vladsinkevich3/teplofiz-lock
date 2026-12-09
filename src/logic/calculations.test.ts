@@ -2696,3 +2696,65 @@ test('Улучшенная читаемость SVG-чертежей (halo-об�
   );
 });
 
+test('DWG 2024 (AC1032): шрифт arial.ttf, подписи всех осей, 100% номеров и значений точек, векторная таблица + порядок карточки разработчика в инструкции', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { DwgReader } = await import('@node-projects/acad-ts');
+  const { buildMoistureGraphDwgBuffer } = await import('../export/autocadDwgExport');
+
+  // Вариант С8 с тонкими слоями штукатурки (10 мм), чтобы проверить отсутствие пропуска точек
+  const calcC8 = calculateCoursework({
+    ...PDF_REFERENCE_CIPHER,
+    wallCode: 'С8',
+  });
+  const wallPts = extractSurfaceProfilePoints(calcC8.wall.crossSectionProfile);
+  assert.ok(wallPts.length >= 7);
+
+  const dwgBytes = buildMoistureGraphDwgBuffer(calcC8, 'wall', { frameHeightMm: 420 });
+  assert.equal(new TextDecoder('ascii').decode(dwgBytes.slice(0, 6)), 'AC1032');
+  const ab = dwgBytes.buffer.slice(dwgBytes.byteOffset, dwgBytes.byteOffset + dwgBytes.byteLength) as ArrayBuffer;
+  const doc = DwgReader.readFromStream(ab);
+
+  // Проверка шрифта Standard -> arial.ttf для корректной кириллицы и °C в AutoCAD 2024
+  const styles = Array.from((doc.textStyles ?? []) as Iterable<{ name?: string; filename?: string }>);
+  const stdStyle = styles.find((s) => (s.name || '').toLowerCase() === 'standard');
+  assert.ok(stdStyle, 'В DWG должен присутствовать стиль текста Standard');
+  assert.equal(stdStyle.filename, 'arial.ttf');
+
+  const entities = Array.from((doc.entities ?? []) as Iterable<{ value?: string }>);
+  const joinedText = entities.map((e) => e.value || '').join('\n');
+
+  // Подписи всех трёх осей
+  assert.ok(joinedText.includes('Температура t, °C'), 'Отсутствует подпись левой оси Y');
+  assert.ok(joinedText.includes('Упругость / парц. давление пара E, e, Па'), 'Отсутствует подпись правой оси Y');
+  assert.ok(joinedText.includes('Координата x, мм'), 'Отсутствует подпись оси X');
+
+  // 100% номеров точек (т.1..т.N) и 100% значений t, E, e (форматируются с русской запятой)
+  const tempDec = calcC8.internalConditions.roundTemperaturesToOneDecimal ? 1 : 2;
+  const ru = (v: number, d: number) => v.toFixed(d).replace('.', ',');
+  for (let i = 0; i < wallPts.length; i++) {
+    const pt = wallPts[i];
+    assert.ok(joinedText.includes(`т.${i + 1}`), `В DWG отсутствует номер точки т.${i + 1}`);
+    assert.ok(joinedText.includes(ru(pt.t, tempDec)), `В DWG отсутствует значение t точки ${i + 1}: ${ru(pt.t, tempDec)}`);
+    assert.ok(joinedText.includes(ru(pt.E, 1)), `В DWG отсутствует значение E точки ${i + 1}: ${ru(pt.E, 1)}`);
+    assert.ok(joinedText.includes(ru(pt.e, 1)), `В DWG отсутствует значение e точки ${i + 1}: ${ru(pt.e, 1)}`);
+  }
+
+  // Векторная таблица всех расчётных точек
+  assert.ok(
+    joinedText.includes('Таблица расчётных точек') || joinedText.includes('ТАБЛИЦА РАСЧЁТНЫХ ТОЧЕК'),
+    'В DWG должна присутствовать векторная таблица расчётных точек'
+  );
+
+  // Инструкция: упоминание бокового меню, карточка разработчика ПЕРВОЙ в FAQ, запрет правки послойного состава
+  const guideSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/InstructionModal.tsx'), 'utf8');
+  assert.ok(guideSrc.includes('instruction-sidemenu-notice'), 'Нет уведомления о боковом меню в начале инструкции');
+  assert.ok(guideSrc.includes('instruction-footer-sidemenu-hint'), 'Нет подсказки о боковом меню в футере инструкции');
+  assert.ok(guideSrc.includes('instruction-locked-list'), 'Нет явного блока запрещённых к правке параметров');
+  assert.ok(guideSrc.includes('изменять нельзя'), 'Должно быть указано, что послойный состав изменять нельзя');
+
+  const authorIdx = guideSrc.indexOf('data-testid="faq-author-card"');
+  const faqSectionIdx = guideSrc.indexOf("activeSection === 'faq'");
+  const firstQaIdx = guideSrc.indexOf('Где снова открыть эту инструкцию', faqSectionIdx);
+  assert.ok(authorIdx > faqSectionIdx && authorIdx < firstQaIdx, 'Карточка разработчика должна идти ПЕРВОЙ в разделе «Вопросы и автор»');
+});

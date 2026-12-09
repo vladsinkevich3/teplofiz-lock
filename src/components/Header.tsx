@@ -23,6 +23,7 @@ import {
   KeyRound,
   ShieldCheck,
   Crown,
+  Send,
 } from 'lucide-react';
 import { FullCourseworkCalculation } from '../logic/calculations';
 import { LicenseScope } from '../logic/license';
@@ -46,6 +47,7 @@ interface HeaderProps {
   isMasterMode?: boolean;
   isExcelUnlocked?: boolean;
   onOpenLicenseModal?: (scope?: LicenseScope) => void;
+  onOpenChangeRequest?: (scope?: LicenseScope) => void;
   onRequireCipherLicense?: (message?: string) => void;
   onSecretAdminTrigger?: () => void;
 }
@@ -69,6 +71,7 @@ export const Header: React.FC<HeaderProps> = ({
   isMasterMode = false,
   isExcelUnlocked = false,
   onOpenLicenseModal,
+  onOpenChangeRequest,
   onRequireCipherLicense,
   onSecretAdminTrigger,
 }) => {
@@ -386,6 +389,21 @@ export const Header: React.FC<HeaderProps> = ({
                       <KeyRound className="w-3.5 h-3.5" />
                       <span>Управление ключами доступа</span>
                     </button>
+                    {onOpenChangeRequest && !isMasterMode && (
+                      <button
+                        type="button"
+                        data-testid="header-drawer-change-request"
+                        onClick={() =>
+                          runAndClose(() =>
+                            onOpenChangeRequest(activeTab === 'basement' ? 'basement' : 'cipher')
+                          )
+                        }
+                        className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold bg-amber-600/15 hover:bg-amber-600/25 text-amber-200 border border-amber-500/40 transition cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5 text-amber-300" />
+                        <span>Запрос на изменение</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}

@@ -21,6 +21,7 @@ import {
   Eye,
   EyeOff,
   Crown,
+  Send,
 } from 'lucide-react';
 import {
   ActivationResult,
@@ -40,6 +41,7 @@ interface LicenseModalProps {
   initialScope?: LicenseScope;
   onClose: () => void;
   onSuccess?: (scope: LicenseScope, result: ActivationResult) => void;
+  onOpenChangeRequest?: (scope: LicenseScope) => void;
 }
 
 export const LicenseModal: React.FC<LicenseModalProps> = ({
@@ -47,6 +49,7 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
   initialScope = 'cipher',
   onClose,
   onSuccess,
+  onOpenChangeRequest,
 }) => {
   const [activeScope, setActiveScope] = useState<LicenseScope>(initialScope);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus>(() => getLicenseStatus());
@@ -278,6 +281,20 @@ export const LicenseModal: React.FC<LicenseModalProps> = ({
                   ? 'Лицензия активна. При повторном вводе ключа ранее зафиксированный шифр/расчёт восстанавливается автоматически.'
                   : currentScopeInfo.description}
               </p>
+              {isCurrentActive && !isMaster && onOpenChangeRequest && (
+                <button
+                  type="button"
+                  data-testid="license-modal-change-request-btn"
+                  onClick={() => {
+                    onClose();
+                    onOpenChangeRequest(activeScope);
+                  }}
+                  className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 border border-amber-400/50 text-[11px] font-semibold transition cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Запросить изменение у админа</span>
+                </button>
+              )}
             </div>
           </div>
 

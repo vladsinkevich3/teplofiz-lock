@@ -72,6 +72,21 @@
           "description": "Optional admin comment about this license.",
           "maxLength": 300
         },
+        "telegram": {
+          "type": "string",
+          "description": "Optional student Telegram handle (admin-only PII).",
+          "maxLength": 65
+        },
+        "phone": {
+          "type": "string",
+          "description": "Optional student phone number (admin-only PII).",
+          "maxLength": 32
+        },
+        "category": {
+          "type": "string",
+          "description": "License group: thermophysics (default) or ecology (keys starting with E).",
+          "enum": ["thermophysics", "ecology"]
+        },
         "isBuiltIn": {
           "type": "boolean",
           "description": "Whether this license corresponds to a built-in default key."
@@ -167,6 +182,11 @@
           "type": "boolean",
           "description": "Admin-controlled flag granting unrestricted master access across all scopes and exports."
         },
+        "category": {
+          "type": "string",
+          "description": "License group: thermophysics or ecology (keys starting with E).",
+          "enum": ["thermophysics", "ecology"]
+        },
         "adminRevision": {
           "type": "number",
           "description": "Monotonic counter incremented on admin parameter updates."
@@ -240,6 +260,93 @@
         }
       },
       "required": ["fullName", "shortName", "groupName", "telegram", "university", "updatedBy", "updatedAt"]
+    },
+    "LicenseChangeRequest": {
+      "title": "LicenseChangeRequest",
+      "description": "Student-submitted request asking the administrator to modify locked parameters on an active license, plus permanent audit history.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique document ID for the change request.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "keyHash": {
+          "type": "string",
+          "description": "SHA-256 hex digest of the active license key requesting the change.",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "pairId": {
+          "type": "string",
+          "description": "License pair identifier matching the operational license document.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "scope": {
+          "type": "string",
+          "description": "Target scope of the requested change.",
+          "enum": ["cipher", "basement"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Current resolution state of the change request.",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "requesterName": {
+          "type": "string",
+          "description": "Optional student name supplied with the request (admin-readable only).",
+          "maxLength": 120
+        },
+        "requesterContact": {
+          "type": "string",
+          "description": "Optional student Telegram or phone for admin reply (admin-readable only).",
+          "maxLength": 100
+        },
+        "changes": {
+          "type": "array",
+          "description": "Bounded list (1..15) of structured parameter change items {fieldKey, fieldLabel, currentValue, requestedValue}."
+        },
+        "comment": {
+          "type": "string",
+          "description": "Optional reason or teacher note.",
+          "maxLength": 500
+        },
+        "adminNote": {
+          "type": "string",
+          "description": "Optional administrator note recorded on resolution.",
+          "maxLength": 300
+        },
+        "appliedAutomatically": {
+          "type": "boolean",
+          "description": "Whether the admin applied the structured change directly from the request card."
+        },
+        "resolvedBy": {
+          "type": "string",
+          "description": "Admin UID who resolved the request (null while pending).",
+          "maxLength": 128
+        },
+        "resolvedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when resolved (null while pending)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the request was submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last status change."
+        }
+      },
+      "required": ["id", "keyHash", "pairId", "scope", "status", "changes", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -249,7 +356,7 @@
     },
     "/admin_licenses/{keyHash}": {
       "schema": { "$ref": "#/entities/AdminLicenseMeta" },
-      "description": "Admin-only license registry containing plaintext keys and owner names."
+      "description": "Admin-only license registry containing plaintext keys, owner names, optional Telegram/phone, and category."
     },
     "/licenses/{keyHash}": {
       "schema": { "$ref": "#/entities/LicenseState" },
@@ -258,6 +365,10 @@
     "/app_settings/{docId}": {
       "schema": { "$ref": "#/entities/CreatorContactSettings" },
       "description": "Public singleton app settings documents (only docId='creator_contact' is readable)."
+    },
+    "/change_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/LicenseChangeRequest" },
+      "description": "Student parameter change requests and permanent admin change history."
     }
   }
 }

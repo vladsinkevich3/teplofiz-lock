@@ -11,6 +11,55 @@
 import type { DecodedCipher, CalculationOverrides } from './decodeCipher';
 
 export type LicenseScope = 'cipher' | 'basement';
+export type LicenseCategory = 'thermophysics' | 'ecology';
+
+export const LICENSE_CATEGORY_LABELS: Record<LicenseCategory, string> = {
+  thermophysics: 'Теплофизика',
+  ecology: 'Экология',
+};
+
+export interface CreateLicensePairOptions {
+  telegram?: string;
+  phone?: string;
+  category?: LicenseCategory;
+}
+
+/**
+ * Определение группы лицензии: ключи экологии начинаются на букву «E» (ECIPH-..., EBASE-...).
+ * Если категория задана явно администратором, используется она; иначе автоопределение по ключу.
+ */
+export function detectLicenseCategoryFromKey(
+  keyCode?: string | null,
+  explicit?: LicenseCategory | string | null
+): LicenseCategory {
+  if (explicit === 'ecology' || explicit === 'thermophysics') {
+    return explicit;
+  }
+  const normalized = (keyCode ?? '').trim().toUpperCase();
+  if (normalized.startsWith('E')) {
+    return 'ecology';
+  }
+  return 'thermophysics';
+}
+
+export function normalizeOptionalTelegram(raw?: string | null): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  const withoutUrl = trimmed
+    .replace(/^https?:\/\/(t\.me|telegram\.me)\//i, '')
+    .replace(/^(t\.me|telegram\.me)\//i, '')
+    .replace(/[/?#].*$/, '')
+    .trim();
+  if (!withoutUrl) return '';
+  const withAt = withoutUrl.startsWith('@') ? withoutUrl : `@${withoutUrl}`;
+  return withAt.slice(0, 65);
+}
+
+export function normalizeOptionalPhone(raw?: string | null): string {
+  const trimmed = (raw ?? '').trim().replace(/\s+/g, ' ');
+  if (!trimmed) return '';
+  return trimmed.slice(0, 32);
+}
 
 export interface LicenseStatus {
   cipher: boolean;
@@ -28,6 +77,7 @@ export interface ActiveLicenseSession {
   active: boolean;
   keyHash: string;
   scope: LicenseScope;
+  pairId?: string;
   activatedAt: string;
   isCloud?: boolean;
   adminRevision?: number;
@@ -59,6 +109,12 @@ export interface ManagedLicenseRecord {
   cipherSnapshot?: DecodedCipher | null;
   basementOverrides?: Partial<CalculationOverrides> | null;
   notes?: string;
+  /** Необязательный Telegram владельца (хранится ТОЛЬКО в /admin_licenses, не в /licenses) */
+  telegram?: string;
+  /** Необязательный номер телефона владельца (хранится ТОЛЬКО в /admin_licenses, не в /licenses) */
+  phone?: string;
+  /** Группа лицензии: Теплофизика или Экология (ключи экологии начинаются на E) */
+  category?: LicenseCategory;
   isBuiltIn?: boolean;
   archived?: boolean;
   isMaster?: boolean;
@@ -292,9 +348,13 @@ export function formatBasementPreview(ov?: Partial<CalculationOverrides> | null)
 }
 
 /**
- * Генерация уникального читаемого ключа лицензии (соответствует ^[A-Z0-9\-]+$)
+ * Генерация уникального читаемого ключа лицензии (соответствует ^[A-Z0-9\-]+$).
+ * Для группы «Экология» ключи всегда начинаются с буквы «E» (ECIPH-... / EBASE-...).
  */
-export function generateLicenseKey(scope: LicenseScope): string {
+export function generateLicenseKey(
+  scope: LicenseScope,
+  category: LicenseCategory = 'thermophysics'
+): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const randomGroup = (len: number) => {
     const bytes = new Uint8Array(len);
@@ -309,7 +369,8 @@ export function generateLicenseKey(scope: LicenseScope): string {
     }
     return res;
   };
-  const prefix = scope === 'cipher' ? 'CIPH' : 'BASE';
+  const basePrefix = scope === 'cipher' ? 'CIPH' : 'BASE';
+  const prefix = category === 'ecology' ? `E${basePrefix}` : basePrefix;
   return `${prefix}-${randomGroup(4)}-${randomGroup(4)}-${randomGroup(4)}`;
 }
 
@@ -463,6 +524,9 @@ export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
           ? ((snap?.snapshot as Partial<CalculationOverrides> | null) ?? null)
           : null,
       isBuiltIn: true,
+      telegram: '',
+      phone: '',
+      category: detectLicenseCategoryFromKey(b.code),
       archived: false,
       isMaster: Boolean(masterPairId && b.pairId === masterPairId),
       adminRevision: 0,
@@ -474,6 +538,9 @@ export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
     const snap = snapshotsMap[rec.keyHash];
     merged.set(rec.keyHash, {
       ...rec,
+      telegram: rec.telegram ?? '',
+      phone: rec.phone ?? '',
+      category: detectLicenseCategoryFromKey(rec.keyCode, rec.category),
       archived: Boolean(rec.archived),
       isMaster:
         rec.isMaster !== undefined
@@ -499,15 +566,19 @@ export function getAllLocalManagedLicenses(): ManagedLicenseRecord[] {
 
 export async function createLocalLicensePair(
   ownerName: string,
-  notes = ''
+  notes = '',
+  options: CreateLicensePairOptions = {}
 ): Promise<{ cipher: ManagedLicenseRecord; basement: ManagedLicenseRecord }> {
   const cleanName = ownerName.trim().slice(0, 120) || 'Без имени';
   const cleanNotes = notes.trim().slice(0, 300);
+  const cleanTelegram = normalizeOptionalTelegram(options.telegram);
+  const cleanPhone = normalizeOptionalPhone(options.phone);
+  const category: LicenseCategory = options.category === 'ecology' ? 'ecology' : 'thermophysics';
   const pairId = generatePairId();
   const now = new Date().toISOString();
 
-  const cipherCode = generateLicenseKey('cipher');
-  const basementCode = generateLicenseKey('basement');
+  const cipherCode = generateLicenseKey('cipher', category);
+  const basementCode = generateLicenseKey('basement', category);
   const [cipherHash, basementHash] = await Promise.all([
     hashLicenseKey(cipherCode),
     hashLicenseKey(basementCode),
@@ -527,6 +598,9 @@ export async function createLocalLicensePair(
     rawCipherPreview: '',
     cipherSnapshot: null,
     notes: cleanNotes,
+    telegram: cleanTelegram,
+    phone: cleanPhone,
+    category,
     isBuiltIn: false,
     adminRevision: 0,
     createdAt: now,
@@ -548,6 +622,9 @@ export async function createLocalLicensePair(
     rawCipherPreview: '',
     basementOverrides: null,
     notes: cleanNotes,
+    telegram: cleanTelegram,
+    phone: cleanPhone,
+    category,
     isBuiltIn: false,
     adminRevision: 0,
     createdAt: now,
@@ -568,6 +645,9 @@ export function upsertLocalAdminLicense(record: ManagedLicenseRecord): void {
   const now = new Date().toISOString();
   map[record.keyHash] = {
     ...record,
+    telegram: normalizeOptionalTelegram(record.telegram),
+    phone: normalizeOptionalPhone(record.phone),
+    category: detectLicenseCategoryFromKey(record.keyCode, record.category),
     archived: Boolean(record.archived),
     isMaster: Boolean(record.isMaster),
     updatedAt: now,
@@ -764,7 +844,7 @@ export function getActiveKeyHash(scope: LicenseScope): string | null {
 export function saveActiveLicenseSession(
   scope: LicenseScope,
   keyHash: string,
-  extra?: { isCloud?: boolean; adminRevision?: number; isMaster?: boolean }
+  extra?: { isCloud?: boolean; adminRevision?: number; isMaster?: boolean; pairId?: string }
 ): void {
   const storage = getSafeStorage();
   if (!storage) return;
@@ -773,6 +853,7 @@ export function saveActiveLicenseSession(
     active: true,
     keyHash,
     scope,
+    pairId: extra?.pairId ?? (prev && prev.keyHash === keyHash ? prev.pairId : undefined),
     activatedAt: prev && prev.keyHash === keyHash ? prev.activatedAt : new Date().toISOString(),
     isCloud: extra?.isCloud ?? false,
     adminRevision: extra?.adminRevision ?? 0,
@@ -780,6 +861,14 @@ export function saveActiveLicenseSession(
   };
   storage.setItem(STORAGE_KEYS[scope], JSON.stringify(record));
   dispatchLicenseChangeEvent();
+}
+
+export function getLocalPairIdForKeyHash(keyHash: string): string | null {
+  const localRec = readLocalAdminLicenses()[keyHash];
+  if (localRec?.pairId) return localRec.pairId;
+  const builtIn = BUILT_IN_KEYS.find((b) => b.hash === keyHash);
+  if (builtIn?.pairId) return builtIn.pairId;
+  return null;
 }
 
 function isSessionMaster(
@@ -939,6 +1028,7 @@ export async function activateLicense(
 
       saveActiveLicenseSession(targetScope, computedHash, {
         isCloud: false,
+        pairId: keyPairId ?? undefined,
         adminRevision: localRec?.adminRevision ?? 0,
         isMaster: true,
       });
@@ -999,6 +1089,7 @@ export async function activateLicense(
 
     saveActiveLicenseSession(scope, computedHash, {
       isCloud: false,
+      pairId: keyPairId ?? undefined,
       adminRevision: localRec?.adminRevision ?? 0,
       isMaster: false,
     });

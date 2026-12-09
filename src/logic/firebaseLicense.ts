@@ -6,10 +6,12 @@
 
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
   onSnapshot,
+  setDoc,
   updateDoc,
   writeBatch,
   serverTimestamp,
@@ -29,6 +31,8 @@ import {
 import type { DecodedCipher, CalculationOverrides } from './decodeCipher';
 import {
   LicenseScope,
+  LicenseCategory,
+  CreateLicensePairOptions,
   ActivationResult,
   ManagedLicenseRecord,
   SCOPES_INFO,
@@ -37,6 +41,9 @@ import {
   hashLicenseKey,
   generateLicenseKey,
   generatePairId,
+  detectLicenseCategoryFromKey,
+  normalizeOptionalTelegram,
+  normalizeOptionalPhone,
   activateLicense as activateLicenseLocal,
   getActiveLicenseSession,
   saveActiveLicenseSession,
@@ -49,9 +56,18 @@ import {
   stripUndefinedDeep,
   dispatchLicenseChangeEvent,
 } from './license';
+import {
+  ChangeRequestItem,
+  ChangeRequestStatus,
+  CreateChangeRequestInput,
+  LicenseChangeRequest,
+  generateChangeRequestId,
+  sanitizeChangeItems,
+} from './changeRequests';
 
 const LICENSES_COL = 'licenses';
 const ADMIN_LICENSES_COL = 'admin_licenses';
+const CHANGE_REQUESTS_COL = 'change_requests';
 
 interface CloudLicenseStateDoc {
   keyHash: string;
@@ -66,6 +82,7 @@ interface CloudLicenseStateDoc {
   cipherSnapshot?: DecodedCipher | null;
   basementOverrides?: Partial<CalculationOverrides> | null;
   isMaster?: boolean;
+  category?: LicenseCategory;
   adminRevision: number;
   createdBy: string;
   createdAt?: Timestamp | null;
@@ -80,10 +97,31 @@ interface CloudAdminLicenseMetaDoc {
   pairId: string;
   active: boolean;
   notes?: string;
+  telegram?: string;
+  phone?: string;
+  category?: LicenseCategory;
   isBuiltIn?: boolean;
   archived?: boolean;
   isMaster?: boolean;
   createdBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+interface CloudChangeRequestDoc {
+  id: string;
+  keyHash: string;
+  pairId: string;
+  scope: LicenseScope;
+  status: ChangeRequestStatus;
+  requesterName?: string;
+  requesterContact?: string;
+  changes: ChangeRequestItem[];
+  comment?: string;
+  adminNote?: string;
+  appliedAutomatically?: boolean;
+  resolvedBy?: string | null;
+  resolvedAt?: Timestamp | null;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -168,6 +206,7 @@ export async function activateLicenseWithCloud(
           clearCalculationLock('basement');
           saveActiveLicenseSession(targetScope, keyHash, {
             isCloud: true,
+            pairId: data.pairId,
             adminRevision: data.adminRevision ?? 0,
             isMaster: true,
           });
@@ -193,6 +232,7 @@ export async function activateLicenseWithCloud(
         if (data.locked && cloudSnap) {
           saveActiveLicenseSession(scope, keyHash, {
             isCloud: true,
+            pairId: data.pairId,
             adminRevision: data.adminRevision ?? 0,
             isMaster: false,
           });
@@ -224,6 +264,7 @@ export async function activateLicenseWithCloud(
           // Если ранее было зафиксировано оффлайн в этом браузере — восстанавливаем и синхронизируем в облако
           saveActiveLicenseSession(scope, keyHash, {
             isCloud: true,
+            pairId: data.pairId,
             adminRevision: data.adminRevision ?? 0,
             isMaster: false,
           });
@@ -255,6 +296,7 @@ export async function activateLicenseWithCloud(
 
         saveActiveLicenseSession(scope, keyHash, {
           isCloud: true,
+          pairId: data.pairId,
           adminRevision: data.adminRevision ?? 0,
           isMaster: false,
         });
@@ -435,6 +477,7 @@ export function subscribeToActiveLicenseCloud(
         if (currentSession && currentSession.keyHash === keyHash) {
           saveActiveLicenseSession(scope, keyHash, {
             isCloud: true,
+            pairId: data.pairId,
             adminRevision: incomingRev,
             isMaster: incomingMaster,
           });
@@ -507,9 +550,10 @@ function mergeAdminAndStateDocs(
     const builtIn = BUILT_IN_KEYS.find((b) => b.hash === keyHash);
     const scope: LicenseScope = meta?.scope ?? state?.scope ?? builtIn?.scope ?? 'cipher';
 
+    const keyCode = meta?.keyCode ?? builtIn?.code ?? `${keyHash.slice(0, 12).toUpperCase()}...`;
     list.push({
       keyHash,
-      keyCode: meta?.keyCode ?? builtIn?.code ?? `${keyHash.slice(0, 12).toUpperCase()}...`,
+      keyCode,
       ownerName: meta?.ownerName ?? builtIn?.ownerName ?? 'Неизвестный пользователь',
       scope,
       pairId: meta?.pairId ?? state?.pairId ?? builtIn?.pairId ?? keyHash.slice(0, 12),
@@ -522,6 +566,9 @@ function mergeAdminAndStateDocs(
       cipherSnapshot: state?.cipherSnapshot ?? null,
       basementOverrides: state?.basementOverrides ?? null,
       notes: meta?.notes ?? '',
+      telegram: meta?.telegram ?? '',
+      phone: meta?.phone ?? '',
+      category: detectLicenseCategoryFromKey(keyCode, meta?.category ?? state?.category),
       isBuiltIn: meta?.isBuiltIn ?? Boolean(builtIn),
       archived: Boolean(meta?.archived),
       isMaster: Boolean(state?.isMaster ?? meta?.isMaster),
@@ -600,18 +647,22 @@ export function subscribeAdminCloudLicenses(
 
 export async function createLicensePairCloud(
   ownerName: string,
-  notes = ''
-): Promise<{ cipherCode: string; basementCode: string; pairId: string }> {
+  notes = '',
+  options: CreateLicensePairOptions = {}
+): Promise<{ cipherCode: string; basementCode: string; pairId: string; category: LicenseCategory }> {
   const uid = requireCloudAdminUid();
   if (!db) throw new Error('Firestore не инициализирован.');
 
   const cleanName = ownerName.trim().slice(0, 120);
   if (!cleanName) throw new Error('Укажите имя пользователя.');
   const cleanNotes = notes.trim().slice(0, 300);
+  const cleanTelegram = normalizeOptionalTelegram(options.telegram);
+  const cleanPhone = normalizeOptionalPhone(options.phone);
+  const category: LicenseCategory = options.category === 'ecology' ? 'ecology' : 'thermophysics';
 
   const pairId = generatePairId();
-  const cipherCode = generateLicenseKey('cipher');
-  const basementCode = generateLicenseKey('basement');
+  const cipherCode = generateLicenseKey('cipher', category);
+  const basementCode = generateLicenseKey('basement', category);
   const [cipherHash, basementHash] = await Promise.all([
     hashLicenseKey(cipherCode),
     hashLicenseKey(basementCode),
@@ -626,6 +677,7 @@ export async function createLicensePairCloud(
   ];
 
   for (const item of items) {
+    // PII (ownerName, notes, telegram, phone) хранится СТРОГО ТОЛЬКО в /admin_licenses
     const metaPayload: Record<string, unknown> = {
       keyHash: item.hash,
       keyCode: item.code,
@@ -633,12 +685,15 @@ export async function createLicensePairCloud(
       scope: item.scope,
       pairId,
       active: true,
+      category,
       isBuiltIn: false,
       createdBy: uid,
       createdAt: now,
       updatedAt: now,
     };
     if (cleanNotes) metaPayload.notes = cleanNotes;
+    if (cleanTelegram) metaPayload.telegram = cleanTelegram;
+    if (cleanPhone) metaPayload.phone = cleanPhone;
 
     const statePayload: Record<string, unknown> = {
       keyHash: item.hash,
@@ -647,6 +702,7 @@ export async function createLicensePairCloud(
       active: true,
       activated: false,
       locked: false,
+      category,
       rawCipherPreview: '',
       adminRevision: 0,
       createdBy: uid,
@@ -664,7 +720,7 @@ export async function createLicensePairCloud(
     handleFirestoreError(error, OperationType.CREATE, `${ADMIN_LICENSES_COL}/${cipherHash}`);
   }
 
-  return { cipherCode, basementCode, pairId };
+  return { cipherCode, basementCode, pairId, category };
 }
 
 /**
@@ -855,7 +911,8 @@ export async function setMasterPairCloud(
 export async function updateLicenseOwnerCloud(
   keyHash: string,
   ownerName: string,
-  notes?: string
+  notes?: string,
+  extra?: { telegram?: string; phone?: string; category?: LicenseCategory }
 ): Promise<void> {
   requireCloudAdminUid();
   if (!db) return;
@@ -870,9 +927,24 @@ export async function updateLicenseOwnerCloud(
   if (notes !== undefined) {
     patch.notes = notes.trim().slice(0, 300);
   }
+  if (extra?.telegram !== undefined) {
+    patch.telegram = normalizeOptionalTelegram(extra.telegram);
+  }
+  if (extra?.phone !== undefined) {
+    patch.phone = normalizeOptionalPhone(extra.phone);
+  }
+  if (extra?.category === 'thermophysics' || extra?.category === 'ecology') {
+    patch.category = extra.category;
+  }
 
   try {
     await updateDoc(doc(db, ADMIN_LICENSES_COL, keyHash), patch);
+    if (extra?.category === 'thermophysics' || extra?.category === 'ecology') {
+      await updateDoc(doc(db, LICENSES_COL, keyHash), {
+        category: extra.category,
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `${ADMIN_LICENSES_COL}/${keyHash}`);
   }
@@ -937,5 +1009,201 @@ export async function deleteLicensesCloud(keyHashes: string[]): Promise<void> {
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `${LICENSES_COL}/${keyHashes[0]}`);
+  }
+}
+
+// ============================================================================
+// ЗАПРОСЫ ПОЛЬЗОВАТЕЛЕЙ НА ИЗМЕНЕНИЕ И ЖУРНАЛ ИСТОРИИ (/change_requests)
+// ============================================================================
+
+export async function resolveCloudPairIdForKeyHash(keyHash: string): Promise<string | null> {
+  if (!db || !/^[a-f0-9]{64}$/.test(keyHash)) return null;
+  try {
+    const snap = await getDoc(doc(db, LICENSES_COL, keyHash));
+    if (!snap.exists()) return null;
+    const data = snap.data() as CloudLicenseStateDoc;
+    return data.active !== false && typeof data.pairId === 'string' ? data.pairId : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Отправка запроса пользователя на изменение параметров в Firestore.
+ * Доступно держателю активного облачного ключа (capability-guard по 256-битному SHA-256 keyHash + pairId).
+ * Возвращает { syncedToCloud: true, request } при успехе или { syncedToCloud: false } для автономного fallback.
+ */
+export async function submitChangeRequestCloud(
+  input: CreateChangeRequestInput,
+  requestId?: string
+): Promise<{ syncedToCloud: boolean; id: string; reason?: string }> {
+  const id = requestId || generateChangeRequestId();
+  if (!db || !/^[a-f0-9]{64}$/.test(input.keyHash)) {
+    return { syncedToCloud: false, id, reason: 'local_only' };
+  }
+
+  const cleanChanges = sanitizeChangeItems(input.changes);
+  if (cleanChanges.length === 0) {
+    throw new Error('Добавьте хотя бы одно изменение с указанным новым значением.');
+  }
+
+  // Проверяем наличие активной облачной лицензии и точный pairId
+  const cloudPairId = await resolveCloudPairIdForKeyHash(input.keyHash);
+  if (!cloudPairId) {
+    return { syncedToCloud: false, id, reason: 'not_in_cloud' };
+  }
+
+  const now = serverTimestamp();
+  const payload: Record<string, unknown> = {
+    id,
+    keyHash: input.keyHash,
+    pairId: cloudPairId,
+    scope: input.scope,
+    status: 'pending',
+    changes: cleanChanges,
+    adminNote: '',
+    appliedAutomatically: false,
+    resolvedBy: null,
+    resolvedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const cleanName = (input.requesterName ?? '').trim().slice(0, 120);
+  const cleanContact = (input.requesterContact ?? '').trim().slice(0, 100);
+  const cleanComment = (input.comment ?? '').trim().slice(0, 500);
+  if (cleanName) payload.requesterName = cleanName;
+  if (cleanContact) payload.requesterContact = cleanContact;
+  if (cleanComment) payload.comment = cleanComment;
+
+  try {
+    await setDoc(doc(db, CHANGE_REQUESTS_COL, id), payload);
+    return { syncedToCloud: true, id };
+  } catch (err) {
+    const { isOffline } = isPermissionOrOfflineError(err);
+    if (isOffline) {
+      return { syncedToCloud: false, id, reason: 'offline' };
+    }
+    console.warn(`submitChangeRequestCloud(${id}) fallback to local:`, err);
+    return { syncedToCloud: false, id, reason: 'error' };
+  }
+}
+
+/**
+ * Запись ручного изменения администратора напрямую в облачный журнал /change_requests (status='approved').
+ */
+export async function logAdminManualChangeCloud(
+  input: CreateChangeRequestInput & { adminNote?: string; appliedAutomatically?: boolean }
+): Promise<string | null> {
+  if (!db || !auth || !isSignedInAdmin(auth.currentUser)) return null;
+  const uid = auth.currentUser!.uid;
+  const cleanChanges = sanitizeChangeItems(input.changes);
+  if (cleanChanges.length === 0) return null;
+
+  const id = generateChangeRequestId();
+  const now = serverTimestamp();
+  const payload: Record<string, unknown> = {
+    id,
+    keyHash: input.keyHash,
+    pairId: input.pairId,
+    scope: input.scope,
+    status: 'approved',
+    requesterName: (input.requesterName ?? 'Администратор').trim().slice(0, 120),
+    changes: cleanChanges,
+    comment: (input.comment ?? 'Ручное изменение администратором').trim().slice(0, 500),
+    adminNote: (input.adminNote ?? '').trim().slice(0, 300),
+    appliedAutomatically: Boolean(input.appliedAutomatically),
+    resolvedBy: uid,
+    resolvedAt: now,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  try {
+    await setDoc(doc(db, CHANGE_REQUESTS_COL, id), payload);
+    return id;
+  } catch (err) {
+    console.warn('Не удалось записать ручное изменение в журнал Firestore:', err);
+    return null;
+  }
+}
+
+export function subscribeAdminCloudChangeRequests(
+  onData: (requests: LicenseChangeRequest[]) => void,
+  onError: (err: Error) => void
+): () => void {
+  if (!db || !auth || !isSignedInAdmin(auth.currentUser)) {
+    return () => {};
+  }
+
+  return onSnapshot(
+    query(collection(db, CHANGE_REQUESTS_COL), limit(200)),
+    (snap) => {
+      const list: LicenseChangeRequest[] = [];
+      snap.forEach((d) => {
+        const data = d.data() as CloudChangeRequestDoc;
+        list.push({
+          id: data.id || d.id,
+          keyHash: data.keyHash,
+          pairId: data.pairId,
+          scope: data.scope,
+          status: data.status,
+          requesterName: data.requesterName ?? '',
+          requesterContact: data.requesterContact ?? '',
+          changes: Array.isArray(data.changes) ? data.changes : [],
+          comment: data.comment ?? '',
+          adminNote: data.adminNote ?? '',
+          appliedAutomatically: Boolean(data.appliedAutomatically),
+          resolvedBy: data.resolvedBy ?? null,
+          resolvedAt: tsToIso(data.resolvedAt),
+          createdAt: tsToIso(data.createdAt) ?? new Date().toISOString(),
+          updatedAt: tsToIso(data.updatedAt) ?? new Date().toISOString(),
+          source: 'cloud',
+        });
+      });
+      list.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, CHANGE_REQUESTS_COL);
+      } catch (wrapped) {
+        onError(wrapped as Error);
+      }
+    }
+  );
+}
+
+export async function resolveChangeRequestCloud(
+  requestId: string,
+  status: 'approved' | 'rejected',
+  options?: { adminNote?: string; appliedAutomatically?: boolean }
+): Promise<void> {
+  const uid = requireCloudAdminUid();
+  if (!db) return;
+
+  const now = serverTimestamp();
+  const patch: Record<string, unknown> = {
+    status,
+    adminNote: (options?.adminNote ?? '').trim().slice(0, 300),
+    appliedAutomatically: Boolean(options?.appliedAutomatically),
+    resolvedBy: uid,
+    resolvedAt: now,
+    updatedAt: now,
+  };
+
+  try {
+    await updateDoc(doc(db, CHANGE_REQUESTS_COL, requestId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${CHANGE_REQUESTS_COL}/${requestId}`);
+  }
+}
+
+export async function deleteChangeRequestCloud(requestId: string): Promise<void> {
+  requireCloudAdminUid();
+  if (!db) return;
+  try {
+    await deleteDoc(doc(db, CHANGE_REQUESTS_COL, requestId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `${CHANGE_REQUESTS_COL}/${requestId}`);
   }
 }

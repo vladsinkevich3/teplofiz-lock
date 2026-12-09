@@ -6,7 +6,7 @@
  * Пароль входа: Vl192837465
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   Shield,
@@ -22,6 +22,7 @@ import {
   Trash2,
   Sliders,
   ArrowLeft,
+  ArrowRight,
   Cloud,
   CloudOff,
   LogIn,
@@ -30,6 +31,8 @@ import {
   Database,
   RefreshCw,
   CheckCircle2,
+  CheckCheck,
+  XCircle,
   AlertTriangle,
   UserCheck,
   X,
@@ -41,6 +44,18 @@ import {
   Crown,
   Archive,
   ArchiveRestore,
+  Bell,
+  BellRing,
+  Phone,
+  MessageSquare,
+  FileSpreadsheet,
+  FileText,
+  History,
+  Leaf,
+  Flame,
+  ChevronDown,
+  ChevronUp,
+  Sparkles,
 } from 'lucide-react';
 import {
   auth,
@@ -56,6 +71,11 @@ import {
 import {
   ManagedLicenseRecord,
   LicenseScope,
+  LicenseCategory,
+  LICENSE_CATEGORY_LABELS,
+  detectLicenseCategoryFromKey,
+  normalizeOptionalTelegram,
+  normalizeOptionalPhone,
   verifyAdminPanelPassword,
   getAllLocalManagedLicenses,
   createLocalLicensePair,
@@ -76,7 +96,28 @@ import {
   updateLicenseOwnerCloud,
   updateLicenseParamsCloud,
   deleteLicensesCloud,
+  subscribeAdminCloudChangeRequests,
+  resolveChangeRequestCloud,
+  deleteChangeRequestCloud,
+  logAdminManualChangeCloud,
 } from '../logic/firebaseLicense';
+import {
+  LicenseChangeRequest,
+  CHANGE_REQUEST_STATUS_LABELS,
+  applyChangeRequestToCipher,
+  applyChangeRequestToBasement,
+  createLocalChangeRequest,
+  getLocalChangeRequests,
+  resolveLocalChangeRequest,
+  deleteLocalChangeRequest,
+  subscribeLocalChangeRequests,
+  playAdminNotificationChime,
+} from '../logic/changeRequests';
+import {
+  downloadLicensesText,
+  downloadLicensesExcel,
+} from '../export/adminLicensesExport';
+import { getSafeTelegramUrl } from '../logic/creatorSettings';
 import {
   DecodedCipher,
   CalculationOverrides,
@@ -132,6 +173,9 @@ interface LicensePairGroup {
   pairId: string;
   ownerName: string;
   notes: string;
+  telegram: string;
+  phone: string;
+  category: LicenseCategory;
   isBuiltIn: boolean;
   isMaster: boolean;
   archived: boolean;
@@ -204,12 +248,42 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   );
   const [isLoadingCloud, setIsLoadingCloud] = useState(false);
 
+  // Change requests & history
+  const [cloudRequests, setCloudRequests] = useState<LicenseChangeRequest[]>([]);
+  const [localRequests, setLocalRequests] = useState<LicenseChangeRequest[]>(() =>
+    getLocalChangeRequests()
+  );
+  const [browserNotifEnabled, setBrowserNotifEnabled] = useState<boolean>(() => {
+    try {
+      return (
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted' &&
+        localStorage.getItem('teplofiz_admin_notif_enabled') !== 'false'
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [expandedHistoryPairs, setExpandedHistoryPairs] = useState<Record<string, boolean>>({});
+  const [adminNoteDrafts, setAdminNoteDrafts] = useState<Record<string, string>>({});
+  const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
+  const seenPendingIdsRef = useRef<Set<string>>(new Set());
+  const hasInitializedReqRef = useRef<boolean>(false);
+
   // Create pair form
   const [newOwnerName, setNewOwnerName] = useState('');
+  const [newOwnerTelegram, setNewOwnerTelegram] = useState('');
+  const [newOwnerPhone, setNewOwnerPhone] = useState('');
+  const [newOwnerCategory, setNewOwnerCategory] = useState<LicenseCategory>('thermophysics');
   const [newOwnerNotes, setNewOwnerNotes] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [lastCreatedPair, setLastCreatedPair] = useState<{
     ownerName: string;
+    telegram: string;
+    phone: string;
+    category: LicenseCategory;
     cipherCode: string;
     basementCode: string;
     mode: 'cloud' | 'local';
@@ -217,8 +291,14 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
 
   // Search / filter / UI state
   const [searchQuery, setSearchQuery] = useState('');
-  const [archiveView, setArchiveView] = useState<'main' | 'archive'>('main');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled' | 'locked'>('all');
+  const [archiveView, setArchiveView] = useState<'main' | 'archive' | 'history'>('main');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | LicenseCategory>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'active' | 'disabled' | 'locked' | 'requests'
+  >('all');
+  const [historyStatusFilter, setHistoryStatusFilter] = useState<
+    'all' | 'pending' | 'approved' | 'rejected'
+  >('all');
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmDeletePairId, setConfirmDeletePairId] = useState<string | null>(null);
@@ -226,10 +306,13 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const [isUpdatingMaster, setIsUpdatingMaster] = useState(false);
   const [isSeeding, setIsSeeding] = useState(false);
 
-  // Inline rename owner
+  // Inline rename / edit owner contacts & group
   const [renamingPairId, setRenamingPairId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [renameNotes, setRenameNotes] = useState('');
+  const [renameTelegram, setRenameTelegram] = useState('');
+  const [renamePhone, setRenamePhone] = useState('');
+  const [renameCategory, setRenameCategory] = useState<LicenseCategory>('thermophysics');
 
   // Parameter Editor modal state
   const [editingRecord, setEditingRecord] = useState<ManagedLicenseRecord | null>(null);
@@ -243,6 +326,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const isCloudAdmin = isSignedInAdmin(fbUser);
   const activeMode: 'cloud' | 'local' = isCloudAdmin ? 'cloud' : 'local';
   const records = isCloudAdmin ? cloudLicenses : localLicenses;
+  const activeRequests = isCloudAdmin ? cloudRequests : localRequests;
 
   const notify = (msg: string) => {
     if (onNotify) onNotify(msg);
@@ -263,6 +347,13 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     const refresh = () => setLocalLicenses(getAllLocalManagedLicenses());
     refresh();
     return subscribeLicenseChanges(refresh);
+  }, []);
+
+  // Локальный журнал запросов на изменение
+  useEffect(() => {
+    const refreshReq = () => setLocalRequests(getLocalChangeRequests());
+    refreshReq();
+    return subscribeLocalChangeRequests(refreshReq);
   }, []);
 
   // Облачная подписка при входе администратора через Google
@@ -288,6 +379,66 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     );
     return unsub;
   }, [isUnlocked, isCloudAdmin]);
+
+  // Облачная подписка на запросы пользователей на изменение (/change_requests)
+  useEffect(() => {
+    hasInitializedReqRef.current = false;
+    seenPendingIdsRef.current = new Set();
+    if (!isUnlocked || !isCloudAdmin) {
+      setCloudRequests([]);
+      return;
+    }
+    const unsub = subscribeAdminCloudChangeRequests(
+      (reqs) => {
+        setCloudRequests(reqs);
+      },
+      (err) => {
+        console.warn('Ошибка чтения запросов на изменение:', err);
+      }
+    );
+    return unsub;
+  }, [isUnlocked, isCloudAdmin]);
+
+  // Мгновенное уведомление (звук + Browser Notification) при поступлении НОВОГО запроса
+  useEffect(() => {
+    if (!isUnlocked) return;
+    const pendingNow = activeRequests.filter((r) => r.status === 'pending');
+    if (!hasInitializedReqRef.current) {
+      hasInitializedReqRef.current = true;
+      seenPendingIdsRef.current = new Set(pendingNow.map((r) => r.id));
+      return;
+    }
+    const brandNew = pendingNow.filter((r) => !seenPendingIdsRef.current.has(r.id));
+    seenPendingIdsRef.current = new Set(pendingNow.map((r) => r.id));
+    if (brandNew.length > 0) {
+      playAdminNotificationChime();
+      const first = brandNew[0];
+      const previewText = first.changes
+        .slice(0, 2)
+        .map((c) => `${c.fieldLabel}: ${c.requestedValue}`)
+        .join('; ');
+      if (onNotify) {
+        onNotify(
+          `Новый запрос на изменение (${brandNew.length}): ${first.requesterName || 'пользователь'} — ${previewText}`
+        );
+      }
+      if (
+        browserNotifEnabled &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted'
+      ) {
+        try {
+          new Notification('Теплофизика — запрос на изменение лицензии', {
+            body: `${first.requesterName || 'Студент'}: ${previewText}`.slice(0, 180),
+            tag: `teplofiz-req-${first.id}`,
+          });
+        } catch {
+          // ignore notification error in sandboxed contexts
+        }
+      }
+    }
+  }, [activeRequests, isUnlocked, browserNotifEnabled, onNotify]);
 
   const handleUnlockSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -380,30 +531,53 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     e.preventDefault();
     const cleanName = newOwnerName.trim();
     if (!cleanName) return;
+    const cleanTelegram = normalizeOptionalTelegram(newOwnerTelegram);
+    const cleanPhone = normalizeOptionalPhone(newOwnerPhone);
+    const category = newOwnerCategory;
     setIsCreating(true);
     setCloudError(null);
     try {
       if (isCloudAdmin) {
-        const res = await createLicensePairCloud(cleanName, newOwnerNotes);
+        const res = await createLicensePairCloud(cleanName, newOwnerNotes, {
+          telegram: cleanTelegram,
+          phone: cleanPhone,
+          category,
+        });
         setLastCreatedPair({
           ownerName: cleanName,
+          telegram: cleanTelegram,
+          phone: cleanPhone,
+          category: res.category,
           cipherCode: res.cipherCode,
           basementCode: res.basementCode,
           mode: 'cloud',
         });
-        notify(`Созданы 2 облачные лицензии для «${cleanName}»!`);
+        notify(
+          `Созданы 2 облачные лицензии (${LICENSE_CATEGORY_LABELS[category]}) для «${cleanName}»!`
+        );
       } else {
-        const res = await createLocalLicensePair(cleanName, newOwnerNotes);
+        const res = await createLocalLicensePair(cleanName, newOwnerNotes, {
+          telegram: cleanTelegram,
+          phone: cleanPhone,
+          category,
+        });
         setLastCreatedPair({
           ownerName: cleanName,
+          telegram: cleanTelegram,
+          phone: cleanPhone,
+          category,
           cipherCode: res.cipher.keyCode,
           basementCode: res.basement.keyCode,
           mode: 'local',
         });
         setLocalLicenses(getAllLocalManagedLicenses());
-        notify(`Созданы 2 локальные лицензии для «${cleanName}».`);
+        notify(
+          `Созданы 2 локальные лицензии (${LICENSE_CATEGORY_LABELS[category]}) для «${cleanName}».`
+        );
       }
       setNewOwnerName('');
+      setNewOwnerTelegram('');
+      setNewOwnerPhone('');
       setNewOwnerNotes('');
     } catch (err) {
       setCloudError(err instanceof Error ? err.message : 'Ошибка создания лицензий.');
@@ -454,6 +628,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const handleUnlockCipherForRecord = async (rec: ManagedLicenseRecord) => {
     setBusyHash(rec.keyHash);
     setCloudError(null);
+    const prevPreview = rec.rawCipherPreview || (rec.scope === 'cipher' ? 'Зафиксированный шифр' : 'Зафиксированный подвал');
     try {
       if (isCloudAdmin) {
         await updateLicenseParamsCloud(rec.keyHash, rec.scope, {
@@ -461,6 +636,22 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           rawCipherPreview: '',
           cipherSnapshot: rec.scope === 'cipher' ? null : undefined,
           basementOverrides: rec.scope === 'basement' ? null : undefined,
+        });
+        void logAdminManualChangeCloud({
+          keyHash: rec.keyHash,
+          pairId: rec.pairId || rec.keyHash,
+          scope: rec.scope,
+          requesterName: rec.ownerName,
+          changes: [
+            {
+              fieldKey: rec.scope === 'cipher' ? 'unlock_cipher' : 'unlock_basement',
+              fieldLabel: rec.scope === 'cipher' ? 'Снятие фиксации шифра' : 'Снятие фиксации подвала',
+              currentValue: prevPreview,
+              requestedValue: 'Фиксация снята (открыт повторный выбор)',
+            },
+          ],
+          comment: 'Ручное снятие фиксации администратором',
+          adminNote: 'Выполнено в панели администратора',
         });
       } else {
         const updated: ManagedLicenseRecord = {
@@ -475,6 +666,29 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         upsertLocalAdminLicense(updated);
         onLocalActiveLicenseUpdated?.(updated);
         setLocalLicenses(getAllLocalManagedLicenses());
+        createLocalChangeRequest(
+          {
+            keyHash: rec.keyHash,
+            pairId: rec.pairId || rec.keyHash,
+            scope: rec.scope,
+            requesterName: rec.ownerName,
+            changes: [
+              {
+                fieldKey: rec.scope === 'cipher' ? 'unlock_cipher' : 'unlock_basement',
+                fieldLabel: rec.scope === 'cipher' ? 'Снятие фиксации шифра' : 'Снятие фиксации подвала',
+                currentValue: prevPreview,
+                requestedValue: 'Фиксация снята (открыт повторный выбор)',
+              },
+            ],
+            comment: 'Ручное снятие фиксации администратором',
+          },
+          {
+            status: 'approved',
+            adminNote: 'Выполнено в панели администратора',
+            resolvedBy: 'admin_local',
+            resolvedAt: new Date().toISOString(),
+          }
+        );
       }
       notify(
         rec.scope === 'cipher'
@@ -571,12 +785,18 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const handleSaveRename = async (group: LicensePairGroup) => {
     const clean = renameValue.trim();
     if (!clean) return;
+    const cleanTelegram = normalizeOptionalTelegram(renameTelegram);
+    const cleanPhone = normalizeOptionalPhone(renamePhone);
     const items = [group.cipher, group.basement].filter(Boolean) as ManagedLicenseRecord[];
     setBusyHash(group.pairId);
     try {
       if (isCloudAdmin) {
         for (const item of items) {
-          await updateLicenseOwnerCloud(item.keyHash, clean, renameNotes);
+          await updateLicenseOwnerCloud(item.keyHash, clean, renameNotes, {
+            telegram: cleanTelegram,
+            phone: cleanPhone,
+            category: renameCategory,
+          });
         }
       } else {
         for (const item of items) {
@@ -584,14 +804,17 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             ...item,
             ownerName: clean,
             notes: renameNotes.trim().slice(0, 300),
+            telegram: cleanTelegram,
+            phone: cleanPhone,
+            category: renameCategory,
           });
         }
         setLocalLicenses(getAllLocalManagedLicenses());
       }
       setRenamingPairId(null);
-      notify(`Имя владельца обновлено: «${clean}».`);
+      notify(`Данные владельца обновлены: «${clean}».`);
     } catch (err) {
-      setCloudError(err instanceof Error ? err.message : 'Ошибка переименования.');
+      setCloudError(err instanceof Error ? err.message : 'Ошибка обновления данных владельца.');
     } finally {
       setBusyHash(null);
     }
@@ -629,6 +852,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     setIsSavingParams(true);
     setCloudError(null);
     try {
+      const prevPreview = editingRecord.rawCipherPreview || 'Не задано';
       if (editingRecord.scope === 'cipher') {
         const preview = editingCipher.rawCipher || formatCipherString(editingCipher);
         const normalizedCipher: DecodedCipher = {
@@ -640,6 +864,22 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             cipherSnapshot: normalizedCipher,
             locked: editingLocked,
             rawCipherPreview: preview,
+          });
+          void logAdminManualChangeCloud({
+            keyHash: editingRecord.keyHash,
+            pairId: editingRecord.pairId || editingRecord.keyHash,
+            scope: 'cipher',
+            requesterName: editingRecord.ownerName,
+            changes: [
+              {
+                fieldKey: 'rawCipher',
+                fieldLabel: 'Параметры шифра (редактор)',
+                currentValue: prevPreview,
+                requestedValue: preview || 'Обновлено',
+              },
+            ],
+            comment: 'Ручное редактирование параметров шифра администратором',
+            adminNote: editingLocked ? 'Зафиксировано' : 'Без фиксации',
           });
         } else {
           const updated: ManagedLicenseRecord = {
@@ -653,6 +893,29 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           upsertLocalAdminLicense(updated);
           onLocalActiveLicenseUpdated?.(updated);
           setLocalLicenses(getAllLocalManagedLicenses());
+          createLocalChangeRequest(
+            {
+              keyHash: editingRecord.keyHash,
+              pairId: editingRecord.pairId || editingRecord.keyHash,
+              scope: 'cipher',
+              requesterName: editingRecord.ownerName,
+              changes: [
+                {
+                  fieldKey: 'rawCipher',
+                  fieldLabel: 'Параметры шифра (редактор)',
+                  currentValue: prevPreview,
+                  requestedValue: preview || 'Обновлено',
+                },
+              ],
+              comment: 'Ручное редактирование параметров шифра администратором',
+            },
+            {
+              status: 'approved',
+              adminNote: editingLocked ? 'Зафиксировано' : 'Без фиксации',
+              resolvedBy: 'admin_local',
+              resolvedAt: new Date().toISOString(),
+            }
+          );
         }
         notify(
           isCloudAdmin
@@ -667,6 +930,22 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             locked: editingLocked,
             rawCipherPreview: preview,
           });
+          void logAdminManualChangeCloud({
+            keyHash: editingRecord.keyHash,
+            pairId: editingRecord.pairId || editingRecord.keyHash,
+            scope: 'basement',
+            requesterName: editingRecord.ownerName,
+            changes: [
+              {
+                fieldKey: 'other',
+                fieldLabel: 'Параметры подвала (редактор)',
+                currentValue: prevPreview,
+                requestedValue: preview || 'Обновлено',
+              },
+            ],
+            comment: 'Ручное редактирование параметров подвала администратором',
+            adminNote: editingLocked ? 'Зафиксировано' : 'Без фиксации',
+          });
         } else {
           const updated: ManagedLicenseRecord = {
             ...editingRecord,
@@ -679,6 +958,29 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           upsertLocalAdminLicense(updated);
           onLocalActiveLicenseUpdated?.(updated);
           setLocalLicenses(getAllLocalManagedLicenses());
+          createLocalChangeRequest(
+            {
+              keyHash: editingRecord.keyHash,
+              pairId: editingRecord.pairId || editingRecord.keyHash,
+              scope: 'basement',
+              requesterName: editingRecord.ownerName,
+              changes: [
+                {
+                  fieldKey: 'other',
+                  fieldLabel: 'Параметры подвала (редактор)',
+                  currentValue: prevPreview,
+                  requestedValue: preview || 'Обновлено',
+                },
+              ],
+              comment: 'Ручное редактирование параметров подвала администратором',
+            },
+            {
+              status: 'approved',
+              adminNote: editingLocked ? 'Зафиксировано' : 'Без фиксации',
+              resolvedBy: 'admin_local',
+              resolvedAt: new Date().toISOString(),
+            }
+          );
         }
         notify(
           isCloudAdmin
@@ -694,17 +996,309 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     }
   };
 
+  // Обработка запросов пользователей на изменение
+  const handleToggleBrowserNotif = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      notify('Ваш браузер не поддерживает системные уведомления.');
+      return;
+    }
+    if (browserNotifEnabled) {
+      setBrowserNotifEnabled(false);
+      try {
+        localStorage.setItem('teplofiz_admin_notif_enabled', 'false');
+      } catch {
+        // ignore
+      }
+      notify('Уведомления браузера приостановлены (подсветка и баннер в панели остаются активными).');
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      setBrowserNotifEnabled(true);
+      try {
+        localStorage.setItem('teplofiz_admin_notif_enabled', 'true');
+      } catch {
+        // ignore
+      }
+      notify('Уведомления браузера о новых запросах включены.');
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      notify('Уведомления заблокированы в настройках браузера — разрешите их для этого сайта.');
+      return;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm === 'granted') {
+        setBrowserNotifEnabled(true);
+        try {
+          localStorage.setItem('teplofiz_admin_notif_enabled', 'true');
+        } catch {
+          // ignore
+        }
+        notify('Уведомления браузера о новых запросах включены!');
+      } else {
+        notify('Разрешение на уведомления браузера не выдано.');
+      }
+    } catch {
+      notify('Не удалось запросить разрешение на уведомления браузера.');
+    }
+  };
+
+  const handleExportTxt = () => {
+    try {
+      const filename = downloadLicensesText(records, activeRequests);
+      notify(`Список лицензий и история изменений сохранены в ${filename}`);
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Ошибка экспорта в TXT.');
+    }
+  };
+
+  const handleExportXlsx = async () => {
+    setIsExportingExcel(true);
+    setCloudError(null);
+    try {
+      const filename = await downloadLicensesExcel(records, activeRequests);
+      notify(`Реестр лицензий (4 листа) сохранён в ${filename}`);
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Ошибка экспорта реестра в Excel.');
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
+  const handleResolveRequest = async (
+    req: LicenseChangeRequest,
+    status: 'approved' | 'rejected',
+    extraNote?: string,
+    appliedAutomatically = false
+  ) => {
+    setBusyRequestId(req.id);
+    setCloudError(null);
+    const note = (extraNote ?? adminNoteDrafts[req.id] ?? '').trim();
+    try {
+      if (isCloudAdmin && req.source !== 'local') {
+        await resolveChangeRequestCloud(req.id, status, {
+          adminNote: note,
+          appliedAutomatically,
+        });
+      } else {
+        resolveLocalChangeRequest(req.id, status, {
+          adminNote: note,
+          appliedAutomatically,
+        });
+        setLocalRequests(getLocalChangeRequests());
+      }
+      setAdminNoteDrafts((prev) => {
+        const next = { ...prev };
+        delete next[req.id];
+        return next;
+      });
+      notify(
+        status === 'approved'
+          ? 'Запрос отмечен как выполненный и сохранён в истории.'
+          : 'Запрос отклонён и сохранён в истории.'
+      );
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Ошибка обновления статуса запроса.');
+    } finally {
+      setBusyRequestId(null);
+    }
+  };
+
+  const handleApplyAndApproveRequest = async (req: LicenseChangeRequest) => {
+    const targetRec =
+      records.find((r) => r.keyHash === req.keyHash) ||
+      records.find((r) => r.pairId === req.pairId && r.scope === req.scope);
+
+    if (!targetRec) {
+      notify('Лицензия для этого запроса не найдена — отметьте запрос вручную.');
+      return;
+    }
+
+    setBusyRequestId(req.id);
+    setCloudError(null);
+    try {
+      const userNote = (adminNoteDrafts[req.id] ?? '').trim();
+      let summaryNote = userNote;
+      let appliedAny = false;
+
+      if (req.scope === 'cipher') {
+        const baseCipher: DecodedCipher =
+          targetRec.cipherSnapshot && targetRec.cipherSnapshot.cityCode
+            ? JSON.parse(JSON.stringify(targetRec.cipherSnapshot))
+            : JSON.parse(JSON.stringify(PDF_REFERENCE_CIPHER));
+        const res = applyChangeRequestToCipher(baseCipher, req.changes);
+        appliedAny = res.appliedCount > 0 || res.shouldUnlock;
+
+        if (!appliedAny) {
+          notify(
+            'В этом запросе только произвольные пункты — откройте «В редактор» или «Загрузить себе», примените вручную и нажмите «Выполнено».'
+          );
+          setBusyRequestId(null);
+          return;
+        }
+
+        const nextLocked = res.shouldUnlock ? false : targetRec.locked || true;
+        const nextPreview = res.shouldUnlock
+          ? ''
+          : res.nextCipher.rawCipher || formatCipherString(res.nextCipher);
+        const nextSnap = res.shouldUnlock ? null : { ...res.nextCipher, rawCipher: nextPreview };
+
+        if (isCloudAdmin) {
+          await updateLicenseParamsCloud(targetRec.keyHash, 'cipher', {
+            cipherSnapshot: nextSnap,
+            locked: nextLocked,
+            rawCipherPreview: nextPreview,
+          });
+        } else {
+          const updated: ManagedLicenseRecord = {
+            ...targetRec,
+            locked: nextLocked,
+            lockedAt: nextLocked ? targetRec.lockedAt ?? new Date().toISOString() : null,
+            rawCipherPreview: nextPreview,
+            cipherSnapshot: nextSnap,
+            adminRevision: targetRec.adminRevision + 1,
+          };
+          upsertLocalAdminLicense(updated);
+          onLocalActiveLicenseUpdated?.(updated);
+          setLocalLicenses(getAllLocalManagedLicenses());
+        }
+
+        const parts: string[] = [];
+        if (userNote) parts.push(userNote);
+        if (res.appliedLabels.length > 0) {
+          parts.push(`Применено: ${res.appliedLabels.join(', ')}`);
+        }
+        if (res.manualLabels.length > 0) {
+          parts.push(`Проверить вручную: ${res.manualLabels.join(', ')}`);
+        }
+        summaryNote = parts.join(' | ').slice(0, 300);
+      } else {
+        const res = applyChangeRequestToBasement(targetRec.basementOverrides, req.changes);
+        appliedAny = res.appliedCount > 0 || res.shouldUnlock;
+
+        if (!appliedAny) {
+          notify(
+            'В этом запросе только произвольные пункты — откройте «В редактор» или «Загрузить себе», примените вручную и нажмите «Выполнено».'
+          );
+          setBusyRequestId(null);
+          return;
+        }
+
+        const nextLocked = res.shouldUnlock ? false : targetRec.locked || true;
+        const nextOv = res.shouldUnlock ? null : res.nextOverrides;
+        const nextPreview = res.shouldUnlock ? '' : formatBasementPreview(res.nextOverrides);
+
+        if (isCloudAdmin) {
+          await updateLicenseParamsCloud(targetRec.keyHash, 'basement', {
+            basementOverrides: nextOv,
+            locked: nextLocked,
+            rawCipherPreview: nextPreview,
+          });
+        } else {
+          const updated: ManagedLicenseRecord = {
+            ...targetRec,
+            locked: nextLocked,
+            lockedAt: nextLocked ? targetRec.lockedAt ?? new Date().toISOString() : null,
+            rawCipherPreview: nextPreview,
+            basementOverrides: nextOv,
+            adminRevision: targetRec.adminRevision + 1,
+          };
+          upsertLocalAdminLicense(updated);
+          onLocalActiveLicenseUpdated?.(updated);
+          setLocalLicenses(getAllLocalManagedLicenses());
+        }
+
+        const parts: string[] = [];
+        if (userNote) parts.push(userNote);
+        if (res.appliedLabels.length > 0) {
+          parts.push(`Применено: ${res.appliedLabels.join(', ')}`);
+        }
+        if (res.manualLabels.length > 0) {
+          parts.push(`Проверить вручную: ${res.manualLabels.join(', ')}`);
+        }
+        summaryNote = parts.join(' | ').slice(0, 300);
+      }
+
+      if (isCloudAdmin && req.source !== 'local') {
+        await resolveChangeRequestCloud(req.id, 'approved', {
+          adminNote: summaryNote,
+          appliedAutomatically: true,
+        });
+      } else {
+        resolveLocalChangeRequest(req.id, 'approved', {
+          adminNote: summaryNote,
+          appliedAutomatically: true,
+        });
+        setLocalRequests(getLocalChangeRequests());
+      }
+
+      setAdminNoteDrafts((prev) => {
+        const next = { ...prev };
+        delete next[req.id];
+        return next;
+      });
+      notify(`Изменения применены для «${targetRec.ownerName}» и сохранены в истории!`);
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Ошибка автоматического применения запроса.');
+    } finally {
+      setBusyRequestId(null);
+    }
+  };
+
+  const handleDeleteRequest = async (req: LicenseChangeRequest) => {
+    setBusyRequestId(req.id);
+    try {
+      if (isCloudAdmin && req.source !== 'local') {
+        await deleteChangeRequestCloud(req.id);
+      } else {
+        deleteLocalChangeRequest(req.id);
+        setLocalRequests(getLocalChangeRequests());
+      }
+      notify('Запись удалена из истории изменений.');
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Ошибка удаления записи истории.');
+    } finally {
+      setBusyRequestId(null);
+    }
+  };
+
+  // Индекс запросов по pairId и keyHash
+  const requestsByPairId = useMemo(() => {
+    const map = new Map<string, LicenseChangeRequest[]>();
+    const hashToPair = new Map<string, string>();
+    for (const r of records) {
+      hashToPair.set(r.keyHash, r.pairId || r.keyHash);
+    }
+    for (const req of activeRequests) {
+      const pid = hashToPair.get(req.keyHash) || req.pairId || req.keyHash;
+      const arr = map.get(pid) ?? [];
+      arr.push(req);
+      map.set(pid, arr);
+    }
+    return map;
+  }, [activeRequests, records]);
+
+  const pendingRequests = useMemo(
+    () => activeRequests.filter((r) => r.status === 'pending'),
+    [activeRequests]
+  );
+
   // Группировка всех лицензий по pairId (включая архив — для селектора мастер-лицензии и счётчиков)
   const allPairGroups = useMemo<LicensePairGroup[]>(() => {
     const map = new Map<string, LicensePairGroup>();
     for (const r of records) {
       const pid = r.pairId || r.keyHash;
+      const detectedCat = detectLicenseCategoryFromKey(r.keyCode, r.category);
       let grp = map.get(pid);
       if (!grp) {
         grp = {
           pairId: pid,
           ownerName: r.ownerName || 'Без имени',
           notes: r.notes || '',
+          telegram: r.telegram || '',
+          phone: r.phone || '',
+          category: detectedCat,
           isBuiltIn: Boolean(r.isBuiltIn),
           isMaster: Boolean(r.isMaster),
           archived: Boolean(r.archived),
@@ -716,18 +1310,38 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       else grp.basement = r;
       if (r.isMaster) grp.isMaster = true;
       if (r.archived) grp.archived = true;
+      if (detectedCat === 'ecology') grp.category = 'ecology';
       if (r.ownerName && grp.ownerName === 'Без имени') grp.ownerName = r.ownerName;
       if (r.notes && !grp.notes) grp.notes = r.notes;
+      if (r.telegram && !grp.telegram) grp.telegram = r.telegram;
+      if (r.phone && !grp.phone) grp.phone = r.phone;
     }
 
     return Array.from(map.values()).sort((a, b) => {
+      const aPending = (requestsByPairId.get(a.pairId) ?? []).filter(
+        (r) => r.status === 'pending'
+      ).length;
+      const bPending = (requestsByPairId.get(b.pairId) ?? []).filter(
+        (r) => r.status === 'pending'
+      ).length;
+      if ((aPending > 0) !== (bPending > 0)) return aPending > 0 ? -1 : 1;
       if (a.isMaster !== b.isMaster) return a.isMaster ? -1 : 1;
       if (a.isBuiltIn !== b.isBuiltIn) return a.isBuiltIn ? 1 : -1;
       const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
       const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
       return tb - ta;
     });
-  }, [records]);
+  }, [records, requestsByPairId]);
+
+  const pairGroupById = useMemo(() => {
+    const map = new Map<string, LicensePairGroup>();
+    for (const g of allPairGroups) {
+      map.set(g.pairId, g);
+      if (g.cipher) map.set(g.cipher.keyHash, g);
+      if (g.basement) map.set(g.basement.keyHash, g);
+    }
+    return map;
+  }, [allPairGroups]);
 
   const masterGroup = useMemo(
     () => allPairGroups.find((g) => g.isMaster) ?? null,
@@ -744,20 +1358,39 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     return { main, archived };
   }, [allPairGroups]);
 
+  const categoryCounts = useMemo(() => {
+    let thermophysics = 0;
+    let ecology = 0;
+    for (const g of allPairGroups) {
+      if (archiveView === 'main' && g.archived) continue;
+      if (archiveView === 'archive' && !g.archived) continue;
+      if (g.category === 'ecology') ecology++;
+      else thermophysics++;
+    }
+    return { thermophysics, ecology, total: thermophysics + ecology };
+  }, [allPairGroups, archiveView]);
+
   // Отфильтрованный список пар (разделённый на Основные и Архив)
   const pairGroups = useMemo<LicensePairGroup[]>(() => {
     const q = searchQuery.trim().toLowerCase();
     return allPairGroups.filter((g) => {
       if (archiveView === 'main' && g.archived) return false;
       if (archiveView === 'archive' && !g.archived) return false;
+      if (categoryFilter !== 'all' && g.category !== categoryFilter) return false;
       const items = [g.cipher, g.basement].filter(Boolean) as ManagedLicenseRecord[];
+      const hasPending = (requestsByPairId.get(g.pairId) ?? []).some(
+        (r) => r.status === 'pending'
+      );
       if (statusFilter === 'active' && !items.some((i) => i.active)) return false;
       if (statusFilter === 'disabled' && !items.some((i) => !i.active)) return false;
       if (statusFilter === 'locked' && !items.some((i) => i.locked)) return false;
+      if (statusFilter === 'requests' && !hasPending) return false;
       if (!q) return true;
       return (
         g.ownerName.toLowerCase().includes(q) ||
         g.notes.toLowerCase().includes(q) ||
+        g.telegram.toLowerCase().includes(q) ||
+        g.phone.toLowerCase().includes(q) ||
         items.some(
           (i) =>
             i.keyCode.toLowerCase().includes(q) ||
@@ -765,15 +1398,56 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         )
       );
     });
-  }, [allPairGroups, archiveView, searchQuery, statusFilter]);
+  }, [allPairGroups, archiveView, categoryFilter, searchQuery, statusFilter, requestsByPairId]);
+
+  const thermophysicsPairs = useMemo(
+    () => pairGroups.filter((g) => g.category !== 'ecology'),
+    [pairGroups]
+  );
+
+  const ecologyPairs = useMemo(
+    () => pairGroups.filter((g) => g.category === 'ecology'),
+    [pairGroups]
+  );
+
+  const filteredHistoryRequests = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return activeRequests.filter((req) => {
+      if (historyStatusFilter !== 'all' && req.status !== historyStatusFilter) return false;
+      if (!q) return true;
+      const grp = pairGroupById.get(req.keyHash) || pairGroupById.get(req.pairId);
+      return (
+        (grp?.ownerName || '').toLowerCase().includes(q) ||
+        (grp?.telegram || '').toLowerCase().includes(q) ||
+        (grp?.phone || '').toLowerCase().includes(q) ||
+        (req.requesterName || '').toLowerCase().includes(q) ||
+        (req.requesterContact || '').toLowerCase().includes(q) ||
+        (req.comment || '').toLowerCase().includes(q) ||
+        (req.adminNote || '').toLowerCase().includes(q) ||
+        req.changes.some(
+          (c) =>
+            c.fieldLabel.toLowerCase().includes(q) ||
+            c.currentValue.toLowerCase().includes(q) ||
+            c.requestedValue.toLowerCase().includes(q)
+        )
+      );
+    });
+  }, [activeRequests, historyStatusFilter, searchQuery, pairGroupById]);
 
   const stats = useMemo(() => {
     const total = records.length;
     const active = records.filter((r) => r.active).length;
     const activated = records.filter((r) => r.activated).length;
     const locked = records.filter((r) => r.locked).length;
-    return { total, active, activated, locked, archivedPairs: pairCounts.archived };
-  }, [records, pairCounts.archived]);
+    return {
+      total,
+      active,
+      activated,
+      locked,
+      archivedPairs: pairCounts.archived,
+      pendingRequests: pendingRequests.length,
+    };
+  }, [records, pairCounts.archived, pendingRequests.length]);
 
   // Живой превью-расчёт внутри модального редактора параметров
   const editorPreviewCalc = useMemo(() => {
@@ -921,6 +1595,47 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => void handleToggleBrowserNotif()}
+            data-testid="admin-notif-toggle-btn"
+            title="Включить или отключить системные уведомления браузера о новых запросах пользователей"
+            className={`px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 cursor-pointer transition ${
+              browserNotifEnabled
+                ? 'bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-200 border-emerald-600/50'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+            }`}
+          >
+            {browserNotifEnabled ? (
+              <BellRing className="w-3.5 h-3.5 text-emerald-400" />
+            ) : (
+              <Bell className="w-3.5 h-3.5 text-amber-300" />
+            )}
+            <span className="hidden sm:inline">
+              {browserNotifEnabled ? 'Уведомления вкл.' : 'Уведомления'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportTxt}
+            data-testid="admin-export-txt-btn"
+            title="Экспорт реестра лицензий (Теплофизика + Экология) и истории изменений в текстовый файл .TXT"
+            className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-200 border border-sky-700/50 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <FileText className="w-3.5 h-3.5 text-sky-400" />
+            <span>Экспорт .TXT</span>
+          </button>
+          <button
+            type="button"
+            disabled={isExportingExcel}
+            onClick={() => void handleExportXlsx()}
+            data-testid="admin-export-xlsx-btn"
+            title="Отдельный экспорт списка лицензий и истории изменений в Excel .XLSX (не связан с расчётом курсовой)"
+            className="px-3 py-2 rounded-xl bg-emerald-900/50 hover:bg-emerald-800/60 text-emerald-100 border border-emerald-600/50 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
+            <span>{isExportingExcel ? 'Экспорт...' : 'Экспорт .XLSX'}</span>
+          </button>
+          <button
+            type="button"
             onClick={handleLockPanel}
             className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
           >
@@ -937,6 +1652,51 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Живой баннер активных запросов пользователей на изменение */}
+      {pendingRequests.length > 0 && (
+        <div
+          data-testid="admin-pending-requests-banner"
+          className="rounded-2xl p-4 bg-amber-950/45 border-2 border-amber-400/70 shadow-lg shadow-amber-950/30 flex flex-col md:flex-row md:items-center justify-between gap-3"
+        >
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/60 flex items-center justify-center text-amber-300 shrink-0 animate-pulse">
+              <BellRing className="w-5 h-5" />
+            </div>
+            <div className="text-xs space-y-0.5">
+              <div className="font-bold text-amber-100 text-sm">
+                Поступили запросы на изменение: {pendingRequests.length}
+              </div>
+              <p className="text-amber-200/85">
+                Соответствующие лицензии подняты в начало списка и подсвечены янтарной рамкой с точным списком правок («было → стало»).
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setArchiveView('main');
+                setCategoryFilter('all');
+                setStatusFilter('requests');
+              }}
+              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer transition"
+            >
+              Показать подсвеченные
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setArchiveView('history');
+                setHistoryStatusFilter('pending');
+              }}
+              className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-200 border border-amber-500/50 text-xs font-semibold cursor-pointer transition"
+            >
+              Открыть журнал ({pendingRequests.length})
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Панель подключения облака Firebase (для синхронизации между устройствами/пользователями) */}
       {isFirebaseConfigured && (
@@ -1130,7 +1890,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       <AdminCreatorContactCard isCloudAdmin={isCloudAdmin} onNotify={notify} />
 
       {/* Сводка */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         {[
           { label: 'Всего ключей', value: stats.total, accent: 'text-white' },
           { label: 'Активных', value: stats.active, accent: 'text-emerald-400' },
@@ -1147,6 +1907,35 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             </div>
           </div>
         ))}
+        <button
+          type="button"
+          onClick={() => {
+            setArchiveView('history');
+            setHistoryStatusFilter(stats.pendingRequests > 0 ? 'pending' : 'all');
+          }}
+          className={`text-left rounded-xl p-3.5 border transition cursor-pointer ${
+            stats.pendingRequests > 0
+              ? 'bg-amber-950/35 border-amber-500/70 hover:border-amber-400'
+              : archiveView === 'history'
+              ? 'bg-slate-800 border-indigo-500/60'
+              : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+          }`}
+          title="Открыть журнал запросов на изменение"
+        >
+          <div className="text-[11px] text-slate-400 flex items-center gap-1">
+            <BellRing
+              className={`w-3 h-3 ${stats.pendingRequests > 0 ? 'text-amber-400' : 'text-slate-400'}`}
+            />
+            <span>Запросов ждёт</span>
+          </div>
+          <div
+            className={`text-2xl font-bold font-mono mt-0.5 ${
+              stats.pendingRequests > 0 ? 'text-amber-300' : 'text-slate-200'
+            }`}
+          >
+            {stats.pendingRequests}
+          </div>
+        </button>
         <button
           type="button"
           onClick={() => setArchiveView((prev) => (prev === 'archive' ? 'main' : 'archive'))}
@@ -1304,13 +2093,46 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       {/* Форма создания пары лицензий */}
       <form
         onSubmit={handleCreatePair}
-        className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3"
+        className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3.5"
       >
-        <div className="flex items-center gap-2 text-sm font-bold text-white">
-          <Plus className="w-4 h-4 text-emerald-400" />
-          <span>Создать 2 лицензии для нового пользователя (Шифр + Подвал)</span>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 text-sm font-bold text-white">
+            <Plus className="w-4 h-4 text-emerald-400" />
+            <span>Создать 2 лицензии для нового пользователя (Шифр + Подвал)</span>
+          </div>
+
+          {/* Выбор группы лицензий (Теплофизика / Экология) */}
+          <div className="inline-flex items-center gap-1 bg-slate-950 border border-slate-800 p-1 rounded-xl text-xs self-start">
+            <button
+              type="button"
+              data-testid="admin-new-category-thermophysics"
+              onClick={() => setNewOwnerCategory('thermophysics')}
+              className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                newOwnerCategory === 'thermophysics'
+                  ? 'bg-blue-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5" />
+              <span>Теплофизика</span>
+            </button>
+            <button
+              type="button"
+              data-testid="admin-new-category-ecology"
+              onClick={() => setNewOwnerCategory('ecology')}
+              className={`px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                newOwnerCategory === 'ecology'
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Leaf className="w-3.5 h-3.5" />
+              <span>Экология (ключи на E)</span>
+            </button>
+          </div>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-2.5">
           <input
             type="text"
             value={newOwnerName}
@@ -1323,22 +2145,61 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           />
           <input
             type="text"
+            value={newOwnerTelegram}
+            onChange={(e) => setNewOwnerTelegram(e.target.value)}
+            placeholder="Telegram (@username, необяз.)"
+            maxLength={64}
+            data-testid="admin-new-telegram-input"
+            className="bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
+          />
+          <input
+            type="tel"
+            value={newOwnerPhone}
+            onChange={(e) => setNewOwnerPhone(e.target.value)}
+            placeholder="Телефон (+375..., необяз.)"
+            maxLength={40}
+            data-testid="admin-new-phone-input"
+            className="bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
+          />
+          <input
+            type="text"
             value={newOwnerNotes}
             onChange={(e) => setNewOwnerNotes(e.target.value)}
-            placeholder="Группа / заметка (необязательно)"
+            placeholder="Группа / заметка (необяз.)"
             maxLength={300}
+            data-testid="admin-new-notes-input"
             className="bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
           <button
             type="submit"
             disabled={isCreating || !newOwnerName.trim()}
             data-testid="admin-create-pair-btn"
-            className="py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-lg shadow-emerald-950/40 flex items-center justify-center gap-2 cursor-pointer"
+            className={`py-2.5 px-4 rounded-xl disabled:opacity-50 text-white text-xs font-bold shadow-lg flex items-center justify-center gap-2 cursor-pointer transition ${
+              newOwnerCategory === 'ecology'
+                ? 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-950/40'
+                : 'bg-blue-600 hover:bg-blue-500 shadow-blue-950/40'
+            }`}
           >
             <KeyRound className="w-4 h-4" />
-            <span>{isCreating ? 'Создание...' : 'Создать 2 лицензии'}</span>
+            <span>
+              {isCreating
+                ? 'Создание...'
+                : newOwnerCategory === 'ecology'
+                ? 'Создать (E-ключи)'
+                : 'Создать 2 лицензии'}
+            </span>
           </button>
         </div>
+
+        <p className="text-[11px] text-slate-400">
+          Формат новых ключей:{' '}
+          <span className="font-mono text-slate-200">
+            {newOwnerCategory === 'ecology'
+              ? 'ECIPH-XXXX-XXXX-XXXX и EBASE-XXXX-XXXX-XXXX'
+              : 'CIPH-XXXX-XXXX-XXXX и BASE-XXXX-XXXX-XXXX'}
+          </span>
+          . Поля Telegram, телефон и заметка необязательны — их можно оставить пустыми или добавить позже.
+        </p>
 
         {/* Карточка только что созданной пары ключей */}
         {lastCreatedPair && (
@@ -1346,13 +2207,32 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             data-testid="admin-created-pair-card"
             className="mt-3 bg-emerald-950/40 border border-emerald-500/50 rounded-xl p-4 space-y-2.5"
           >
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-emerald-300 flex flex-wrap items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
                   Создана пара ключей для «{lastCreatedPair.ownerName}» (
                   {lastCreatedPair.mode === 'cloud' ? 'Firebase' : 'локально'}):
                 </span>
+                <span
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                    lastCreatedPair.category === 'ecology'
+                      ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/50'
+                      : 'bg-blue-500/20 text-blue-200 border-blue-400/50'
+                  }`}
+                >
+                  {lastCreatedPair.category === 'ecology' ? 'Экология · на E' : 'Теплофизика'}
+                </span>
+                {lastCreatedPair.telegram && (
+                  <span className="text-[11px] font-normal text-sky-300 font-mono">
+                    {lastCreatedPair.telegram}
+                  </span>
+                )}
+                {lastCreatedPair.phone && (
+                  <span className="text-[11px] font-normal text-slate-300 font-mono">
+                    {lastCreatedPair.phone}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -1360,7 +2240,16 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                   onClick={() =>
                     void copyText(
                       'new-both',
-                      `Пользователь: ${lastCreatedPair.ownerName}\nКлюч на шифр: ${lastCreatedPair.cipherCode}\nКлюч на подвал: ${lastCreatedPair.basementCode}`
+                      [
+                        `Пользователь: ${lastCreatedPair.ownerName}`,
+                        `Группа: ${LICENSE_CATEGORY_LABELS[lastCreatedPair.category]}`,
+                        lastCreatedPair.telegram ? `Telegram: ${lastCreatedPair.telegram}` : '',
+                        lastCreatedPair.phone ? `Телефон: ${lastCreatedPair.phone}` : '',
+                        `Ключ на шифр: ${lastCreatedPair.cipherCode}`,
+                        `Ключ на подвал: ${lastCreatedPair.basementCode}`,
+                      ]
+                        .filter(Boolean)
+                        .join('\n')
                     )
                   }
                   className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
@@ -1385,7 +2274,9 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
               <div className="bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
                 <div>
                   <span className="text-slate-400 text-[10px] block">Ключ на шифр:</span>
-                  <span className="font-mono font-bold text-white">{lastCreatedPair.cipherCode}</span>
+                  <span className="font-mono font-bold text-white" data-testid="admin-created-cipher-code">
+                    {lastCreatedPair.cipherCode}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -1398,7 +2289,9 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
               <div className="bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
                 <div>
                   <span className="text-slate-400 text-[10px] block">Ключ на подвал:</span>
-                  <span className="font-mono font-bold text-white">{lastCreatedPair.basementCode}</span>
+                  <span className="font-mono font-bold text-white" data-testid="admin-created-basement-code">
+                    {lastCreatedPair.basementCode}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -1413,10 +2306,10 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         )}
       </form>
 
-      {/* Переключатель Основные / Архив + поиск и фильтры */}
+      {/* Переключатель Основные / Архив / История изменений + поиск и фильтры */}
       <div className="space-y-2.5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-          <div className="inline-flex items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs self-start">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+          <div className="inline-flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs self-start">
             <button
               type="button"
               onClick={() => setArchiveView('main')}
@@ -1459,9 +2352,36 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                 {pairCounts.archived}
               </span>
             </button>
+            <button
+              type="button"
+              onClick={() => setArchiveView('history')}
+              data-testid="admin-view-history-btn"
+              className={`px-3 py-1.5 rounded-lg font-semibold transition flex items-center gap-1.5 cursor-pointer ${
+                archiveView === 'history'
+                  ? 'bg-indigo-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>История изменений</span>
+              <span
+                className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${
+                  archiveView === 'history'
+                    ? 'bg-indigo-500/50 text-white'
+                    : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                {activeRequests.length}
+              </span>
+              {pendingRequests.length > 0 && (
+                <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-amber-500 text-slate-950">
+                  +{pendingRequests.length}
+                </span>
+              )}
+            </button>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1 lg:max-w-3xl">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1 xl:max-w-3xl">
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -1469,38 +2389,126 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={
-                  archiveView === 'archive'
-                    ? 'Поиск в архиве по имени, ключу, шифру...'
-                    : 'Поиск по имени, ключу, шифру или заметке...'
+                  archiveView === 'history'
+                    ? 'Поиск по истории: имя, параметр, значение, комментарий...'
+                    : archiveView === 'archive'
+                    ? 'Поиск в архиве по имени, TG, телефону, ключу, шифру...'
+                    : 'Поиск по имени, TG, телефону, ключу, шифру или заметке...'
                 }
                 className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-3.5 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
-            <div className="flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs shrink-0">
-              {(
-                [
-                  { id: 'all', label: 'Все' },
-                  { id: 'active', label: 'Активные' },
-                  { id: 'disabled', label: 'Отключённые' },
-                  { id: 'locked', label: 'С шифром' },
-                ] as const
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setStatusFilter(f.id)}
-                  className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
-                    statusFilter === f.id
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
+
+            {archiveView === 'history' ? (
+              <div className="flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs shrink-0">
+                {(
+                  [
+                    { id: 'all', label: 'Все' },
+                    { id: 'pending', label: `Ожидают (${pendingRequests.length})` },
+                    { id: 'approved', label: 'Выполнены' },
+                    { id: 'rejected', label: 'Отклонены' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setHistoryStatusFilter(f.id)}
+                    className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                      historyStatusFilter === f.id
+                        ? f.id === 'pending'
+                          ? 'bg-amber-500 text-slate-950 font-bold'
+                          : 'bg-indigo-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl text-xs shrink-0">
+                {(
+                  [
+                    { id: 'all', label: 'Все' },
+                    { id: 'active', label: 'Активные' },
+                    { id: 'disabled', label: 'Откл.' },
+                    { id: 'locked', label: 'С шифром' },
+                    {
+                      id: 'requests',
+                      label:
+                        pendingRequests.length > 0
+                          ? `С запросами (${pendingRequests.length})`
+                          : 'С запросами',
+                    },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setStatusFilter(f.id)}
+                    className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                      statusFilter === f.id
+                        ? f.id === 'requests'
+                          ? 'bg-amber-500 text-slate-950 font-bold'
+                          : 'bg-blue-600 text-white'
+                        : f.id === 'requests' && pendingRequests.length > 0
+                        ? 'text-amber-300 hover:text-amber-100'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
+
+        {/* Фильтр по 2 группам: Теплофизика и Экология (ключи на E) */}
+        {archiveView !== 'history' && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                data-testid="admin-cat-all"
+                onClick={() => setCategoryFilter('all')}
+                className={`px-3 py-1.5 rounded-lg border font-semibold transition cursor-pointer ${
+                  categoryFilter === 'all'
+                    ? 'bg-slate-800 text-white border-slate-600'
+                    : 'bg-slate-900/70 text-slate-400 border-slate-800 hover:text-white'
+                }`}
+              >
+                Обе группы ({categoryCounts.total})
+              </button>
+              <button
+                type="button"
+                data-testid="admin-cat-thermophysics"
+                onClick={() => setCategoryFilter('thermophysics')}
+                className={`px-3 py-1.5 rounded-lg border font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                  categoryFilter === 'thermophysics'
+                    ? 'bg-blue-600/25 text-blue-200 border-blue-500/60'
+                    : 'bg-slate-900/70 text-slate-400 border-slate-800 hover:text-blue-200'
+                }`}
+              >
+                <Flame className="w-3.5 h-3.5 text-blue-400" />
+                <span>Теплофизика ({categoryCounts.thermophysics})</span>
+              </button>
+              <button
+                type="button"
+                data-testid="admin-cat-ecology"
+                onClick={() => setCategoryFilter('ecology')}
+                className={`px-3 py-1.5 rounded-lg border font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                  categoryFilter === 'ecology'
+                    ? 'bg-emerald-600/25 text-emerald-200 border-emerald-500/60'
+                    : 'bg-slate-900/70 text-slate-400 border-slate-800 hover:text-emerald-200'
+                }`}
+              >
+                <Leaf className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Экология · ключи на E ({categoryCounts.ecology})</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {archiveView === 'archive' && (
           <div className="flex items-center justify-between gap-2 bg-slate-900/90 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-slate-300">
@@ -1514,8 +2522,167 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
         )}
       </div>
 
-      {/* Список пар лицензий */}
-      {isLoadingCloud ? (
+      {/* Вкладка глобальной истории изменений и запросов */}
+      {archiveView === 'history' ? (
+        <div className="space-y-3" data-testid="admin-history-view">
+          {filteredHistoryRequests.length === 0 ? (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400 space-y-1.5">
+              <History className="w-6 h-6 text-slate-500 mx-auto" />
+              <p>Записей в истории изменений пока нет или ничего не найдено по фильтру.</p>
+              <p className="text-slate-500">
+                Здесь автоматически сохраняются все запросы пользователей и ручные правки администратора.
+              </p>
+            </div>
+          ) : (
+            filteredHistoryRequests.map((req) => {
+              const grp = pairGroupById.get(req.keyHash) || pairGroupById.get(req.pairId);
+              const isBusyReq = busyRequestId === req.id;
+              const statusBadge =
+                req.status === 'pending'
+                  ? 'bg-amber-500/20 text-amber-200 border-amber-400/60'
+                  : req.status === 'approved'
+                  ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40'
+                  : 'bg-rose-500/20 text-rose-200 border-rose-500/40';
+              return (
+                <div
+                  key={req.id}
+                  data-testid={`admin-history-item-${req.status}`}
+                  className={`rounded-2xl p-4 border space-y-3 ${
+                    req.status === 'pending'
+                      ? 'bg-amber-950/20 border-amber-400/70 ring-1 ring-amber-500/30'
+                      : 'bg-slate-900 border-slate-800'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2 pb-2 border-b border-slate-800/80">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${statusBadge}`}>
+                        {CHANGE_REQUEST_STATUS_LABELS[req.status]}
+                      </span>
+                      <span className="font-bold text-white">
+                        {grp?.ownerName || req.requesterName || 'Пользователь'}
+                      </span>
+                      {grp && (
+                        <span
+                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                            grp.category === 'ecology'
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                              : 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                          }`}
+                        >
+                          {grp.category === 'ecology' ? 'Экология · E' : 'Теплофизика'}
+                        </span>
+                      )}
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                        {req.scope === 'cipher' ? 'Шифр' : 'Подвал'}
+                      </span>
+                      {req.appliedAutomatically && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                          авто-применение
+                        </span>
+                      )}
+                      {req.requesterContact && (
+                        <span className="text-[11px] font-mono text-sky-300">
+                          {req.requesterContact}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                      <span>Создан: {formatDateShort(req.createdAt)}</span>
+                      {req.resolvedAt && <span>• Закрыт: {formatDateShort(req.resolvedAt)}</span>}
+                      <button
+                        type="button"
+                        disabled={isBusyReq}
+                        onClick={() => void handleDeleteRequest(req)}
+                        title="Удалить запись из истории"
+                        className="p-1 rounded hover:bg-rose-950/70 text-slate-500 hover:text-rose-300 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Список изменений */}
+                  <div className="space-y-1.5 text-xs">
+                    {req.changes.map((ch, idx) => (
+                      <div
+                        key={`${req.id}-${idx}`}
+                        className="flex flex-wrap items-center gap-1.5 bg-slate-950/75 border border-slate-800/90 rounded-lg px-3 py-1.5"
+                      >
+                        <span className="font-semibold text-slate-200">{ch.fieldLabel}:</span>
+                        <span className="text-slate-400 font-mono line-through decoration-slate-600">
+                          {ch.currentValue || '—'}
+                        </span>
+                        <ArrowRight className="w-3 h-3 text-amber-400 shrink-0" />
+                        <span className="text-amber-200 font-mono font-bold">
+                          {ch.requestedValue}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {req.comment && (
+                    <p className="text-xs text-slate-300 bg-slate-950/50 rounded-lg px-3 py-1.5 border border-slate-800/70">
+                      <span className="text-slate-400">Комментарий: </span>
+                      {req.comment}
+                    </p>
+                  )}
+
+                  {req.status !== 'pending' && req.adminNote && (
+                    <p className="text-[11px] text-emerald-200/90">
+                      <span className="text-slate-400">Заметка админа: </span>
+                      {req.adminNote}
+                    </p>
+                  )}
+
+                  {req.status === 'pending' && (
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={adminNoteDrafts[req.id] ?? ''}
+                        onChange={(e) =>
+                          setAdminNoteDrafts((prev) => ({ ...prev, [req.id]: e.target.value }))
+                        }
+                        placeholder="Заметка администратора (необязательно)"
+                        maxLength={300}
+                        className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500"
+                      />
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isBusyReq}
+                          onClick={() => void handleApplyAndApproveRequest(req)}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span>Применить и выполнить</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusyReq}
+                          onClick={() => void handleResolveRequest(req, 'approved')}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-200 border border-emerald-600/50 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <CheckCheck className="w-3 h-3" />
+                          <span>Выполнено</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusyReq}
+                          onClick={() => void handleResolveRequest(req, 'rejected')}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/60 text-rose-200 border border-rose-600/50 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <XCircle className="w-3 h-3" />
+                          <span>Отклонить</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      ) : isLoadingCloud ? (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
           <RefreshCw className="w-4 h-4 animate-spin" />
           <span>Загрузка лицензий из Firebase...</span>
@@ -1536,14 +2703,20 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
           )}
         </div>
       ) : (
-        <div className="space-y-3">
-          {pairGroups.map((group) => {
+        (() => {
+          const renderPairCard = (group: LicensePairGroup) => {
             const pairItems = [group.cipher, group.basement].filter(
               Boolean
             ) as ManagedLicenseRecord[];
             const allActive = pairItems.length > 0 && pairItems.every((i) => i.active);
             const isConfirmingDel = confirmDeletePairId === group.pairId;
             const isRenaming = renamingPairId === group.pairId;
+            const pairRequests = requestsByPairId.get(group.pairId) ?? [];
+            const pairPending = pairRequests.filter((r) => r.status === 'pending');
+            const pairPast = pairRequests.filter((r) => r.status !== 'pending');
+            const hasPending = pairPending.length > 0;
+            const isHistoryExpanded = Boolean(expandedHistoryPairs[group.pairId]);
+            const tgHref = group.telegram ? getSafeTelegramUrl(group.telegram) : '';
 
             const renderScopeCard = (scope: LicenseScope, rec?: ManagedLicenseRecord) => {
               if (!rec) {
@@ -1555,16 +2728,24 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
               }
               const isRevealed = Boolean(revealedKeys[rec.keyHash]);
               const isBusy = busyHash !== null && busyHash.includes(rec.keyHash);
+              const scopeHasPending = pairPending.some((r) => r.scope === scope);
 
               return (
                 <div
                   className={`bg-slate-950/75 border rounded-xl p-3.5 space-y-2.5 transition ${
-                    rec.active ? 'border-slate-800' : 'border-rose-900/60 opacity-75'
+                    scopeHasPending
+                      ? 'border-amber-400/70 ring-1 ring-amber-500/30'
+                      : rec.active
+                      ? 'border-slate-800'
+                      : 'border-rose-900/60 opacity-75'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="text-xs font-bold text-white">
-                      {scope === 'cipher' ? '1. Ключ на шифр' : '2. Ключ на подвал'}
+                    <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <span>{scope === 'cipher' ? '1. Ключ на шифр' : '2. Ключ на подвал'}</span>
+                      {scopeHasPending && (
+                        <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
+                      )}
                     </span>
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span
@@ -1736,85 +2917,206 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
             return (
               <div
                 key={group.pairId}
+                data-testid={hasPending ? 'admin-pair-has-pending' : `admin-pair-${group.pairId}`}
                 className={`rounded-2xl p-4 space-y-3 border transition ${
-                  group.isMaster
+                  hasPending
+                    ? 'bg-amber-950/20 border-amber-400/90 ring-2 ring-amber-500/35 shadow-lg shadow-amber-950/30'
+                    : group.isMaster
                     ? 'bg-amber-950/15 border-amber-500/60 ring-1 ring-amber-500/20'
+                    : group.category === 'ecology'
+                    ? 'bg-slate-900 border-emerald-800/60'
                     : group.archived
                     ? 'bg-slate-900/80 border-slate-700/80'
                     : 'bg-slate-900 border-slate-800'
                 }`}
               >
                 {/* Заголовок пары */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-2.5 border-b border-slate-800">
                   {isRenaming ? (
-                    <div className="flex flex-wrap items-center gap-2 flex-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 flex-1">
                       <input
                         type="text"
                         value={renameValue}
                         onChange={(e) => setRenameValue(e.target.value)}
-                        className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white"
-                        placeholder="Имя"
+                        className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                        placeholder="Имя / ФИО"
+                      />
+                      <input
+                        type="text"
+                        value={renameTelegram}
+                        onChange={(e) => setRenameTelegram(e.target.value)}
+                        className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                        placeholder="Telegram (@user)"
+                      />
+                      <input
+                        type="tel"
+                        value={renamePhone}
+                        onChange={(e) => setRenamePhone(e.target.value)}
+                        className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                        placeholder="Телефон (+375...)"
                       />
                       <input
                         type="text"
                         value={renameNotes}
                         onChange={(e) => setRenameNotes(e.target.value)}
-                        className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white"
+                        className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
                         placeholder="Заметка / группа"
                       />
-                      <button
-                        type="button"
-                        onClick={() => void handleSaveRename(group)}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+                      <select
+                        value={renameCategory}
+                        onChange={(e) => setRenameCategory(e.target.value as LicenseCategory)}
+                        className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white cursor-pointer"
                       >
-                        Сохранить
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRenamingPairId(null)}
-                        className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-xs cursor-pointer"
-                      >
-                        Отмена
-                      </button>
+                        <option value="thermophysics">Теплофизика</option>
+                        <option value="ecology">Экология</option>
+                      </select>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveRename(group)}
+                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Сохранить
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRenamingPairId(null)}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs cursor-pointer"
+                        >
+                          Отмена
+                        </button>
+                      </div>
                     </div>
                   ) : (
-                    <div className="flex items-center gap-2 flex-wrap min-w-0">
-                      <UserCheck className="w-4 h-4 text-blue-400 shrink-0" />
-                      <span className="text-sm font-bold text-white truncate">
-                        {group.ownerName}
-                      </span>
-                      {group.notes && (
-                        <span className="text-xs text-slate-400 truncate">({group.notes})</span>
-                      )}
-                      {group.isMaster && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/50">
-                          <Crown className="w-3 h-3 text-amber-300" />
-                          <span>МАСТЕР</span>
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap min-w-0">
+                        <UserCheck
+                          className={`w-4 h-4 shrink-0 ${
+                            group.category === 'ecology' ? 'text-emerald-400' : 'text-blue-400'
+                          }`}
+                        />
+                        <span className="text-sm font-bold text-white truncate">
+                          {group.ownerName}
                         </span>
-                      )}
-                      {group.archived && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 border border-slate-600">
-                          <Archive className="w-2.5 h-2.5" />
-                          <span>в архиве · работает</span>
+                        {group.notes && (
+                          <span className="text-xs text-slate-400 truncate">({group.notes})</span>
+                        )}
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                            group.category === 'ecology'
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                              : 'bg-blue-500/15 text-blue-300 border-blue-500/40'
+                          }`}
+                        >
+                          {group.category === 'ecology' ? (
+                            <>
+                              <Leaf className="w-2.5 h-2.5" />
+                              <span>Экология · E</span>
+                            </>
+                          ) : (
+                            <>
+                              <Flame className="w-2.5 h-2.5" />
+                              <span>Теплофизика</span>
+                            </>
+                          )}
                         </span>
+                        {hasPending && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500 text-slate-950 animate-pulse">
+                            <BellRing className="w-3 h-3" />
+                            <span>Запрос на изменение ({pairPending.length})</span>
+                          </span>
+                        )}
+                        {group.isMaster && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/50">
+                            <Crown className="w-3 h-3 text-amber-300" />
+                            <span>МАСТЕР</span>
+                          </span>
+                        )}
+                        {group.archived && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 border border-slate-600">
+                            <Archive className="w-2.5 h-2.5" />
+                            <span>в архиве · работает</span>
+                          </span>
+                        )}
+                        {group.isBuiltIn && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                            встроенный
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingPairId(group.pairId);
+                            setRenameValue(group.ownerName);
+                            setRenameNotes(group.notes);
+                            setRenameTelegram(group.telegram);
+                            setRenamePhone(group.phone);
+                            setRenameCategory(group.category);
+                          }}
+                          title="Изменить имя, контакты (Telegram/телефон), группу и заметку"
+                          className="p-1 text-slate-500 hover:text-slate-200 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      {/* Необязательные контакты: Telegram и телефон */}
+                      {(group.telegram || group.phone) && (
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] pl-6">
+                          {group.telegram && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-950/60 border border-sky-700/40 text-sky-300">
+                              <MessageSquare className="w-3 h-3 text-sky-400 shrink-0" />
+                              {tgHref ? (
+                                <a
+                                  href={tgHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="font-mono hover:underline"
+                                >
+                                  {group.telegram}
+                                </a>
+                              ) : (
+                                <span className="font-mono">{group.telegram}</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void copyText(`tg-${group.pairId}`, group.telegram)}
+                                title="Скопировать Telegram"
+                                className="text-sky-400/70 hover:text-sky-200 ml-0.5 cursor-pointer"
+                              >
+                                {copiedId === `tg-${group.pairId}` ? (
+                                  <Check className="w-2.5 h-2.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-2.5 h-2.5" />
+                                )}
+                              </button>
+                            </span>
+                          )}
+                          {group.phone && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800/90 border border-slate-700 text-slate-200">
+                              <Phone className="w-3 h-3 text-emerald-400 shrink-0" />
+                              <a
+                                href={`tel:${group.phone.replace(/[^\d+]/g, '')}`}
+                                className="font-mono hover:underline"
+                              >
+                                {group.phone}
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => void copyText(`ph-${group.pairId}`, group.phone)}
+                                title="Скопировать телефон"
+                                className="text-slate-400 hover:text-white ml-0.5 cursor-pointer"
+                              >
+                                {copiedId === `ph-${group.pairId}` ? (
+                                  <Check className="w-2.5 h-2.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="w-2.5 h-2.5" />
+                                )}
+                              </button>
+                            </span>
+                          )}
+                        </div>
                       )}
-                      {group.isBuiltIn && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
-                          встроенный
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRenamingPairId(group.pairId);
-                          setRenameValue(group.ownerName);
-                          setRenameNotes(group.notes);
-                        }}
-                        title="Изменить имя и заметку"
-                        className="p-1 text-slate-500 hover:text-slate-200 cursor-pointer"
-                      >
-                        <Pencil className="w-3 h-3" />
-                      </button>
                     </div>
                   )}
 
@@ -1960,15 +3262,276 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
                   </div>
                 </div>
 
+                {/* Встроенный блок активных запросов на изменение */}
+                {hasPending && (
+                  <div className="space-y-2.5">
+                    {pairPending.map((req) => {
+                      const scopeRec = req.scope === 'cipher' ? group.cipher : group.basement;
+                      const isBusyReq = busyRequestId === req.id;
+                      return (
+                        <div
+                          key={req.id}
+                          data-testid="admin-inline-change-request"
+                          className="bg-amber-950/45 border border-amber-400/60 rounded-xl p-3 space-y-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5 font-semibold text-amber-200">
+                              <BellRing className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                              <span>
+                                Запрос ({req.scope === 'cipher' ? 'Шифр' : 'Подвал'})
+                              </span>
+                              {req.requesterName && (
+                                <span className="text-amber-100/90 font-normal">
+                                  от {req.requesterName}
+                                </span>
+                              )}
+                              {req.requesterContact && (
+                                <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-950/70 text-sky-300 border border-sky-700/40">
+                                  {req.requesterContact}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-amber-200/75">
+                              {formatDateShort(req.createdAt)}
+                            </span>
+                          </div>
+
+                          <div className="space-y-1">
+                            {req.changes.map((ch, idx) => (
+                              <div
+                                key={`${req.id}-ch-${idx}`}
+                                className="flex flex-wrap items-center gap-1.5 bg-slate-950/80 border border-amber-500/30 rounded-lg px-2.5 py-1.5"
+                              >
+                                <span className="font-semibold text-white">{ch.fieldLabel}:</span>
+                                <span className="text-slate-400 font-mono line-through decoration-slate-600">
+                                  {ch.currentValue || '—'}
+                                </span>
+                                <ArrowRight className="w-3 h-3 text-amber-400 shrink-0" />
+                                <span className="text-amber-200 font-mono font-bold">
+                                  {ch.requestedValue}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+
+                          {req.comment && (
+                            <div className="text-[11px] text-amber-100/90 italic">
+                              «{req.comment}»
+                            </div>
+                          )}
+
+                          <div className="flex flex-col lg:flex-row lg:items-center gap-2 pt-1">
+                            <input
+                              type="text"
+                              value={adminNoteDrafts[req.id] ?? ''}
+                              onChange={(e) =>
+                                setAdminNoteDrafts((prev) => ({
+                                  ...prev,
+                                  [req.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Комментарий администратора (необязательно)"
+                              maxLength={300}
+                              className="flex-1 bg-slate-950 border border-amber-500/40 rounded-lg px-2.5 py-1.5 text-[11px] text-white placeholder:text-slate-500"
+                            />
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={isBusyReq}
+                                data-testid="admin-apply-request-btn"
+                                onClick={() => void handleApplyAndApproveRequest(req)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                <span>Применить и выполнить</span>
+                              </button>
+                              {scopeRec && (
+                                <button
+                                  type="button"
+                                  disabled={isBusyReq}
+                                  onClick={() => openParamEditor(scopeRec)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-100 border border-indigo-400/50 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Sliders className="w-3 h-3" />
+                                  <span>В редактор</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isBusyReq}
+                                data-testid="admin-approve-request-btn"
+                                onClick={() => void handleResolveRequest(req, 'approved')}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900/70 text-emerald-200 border border-emerald-600/50 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <CheckCheck className="w-3 h-3" />
+                                <span>Выполнено</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusyReq}
+                                data-testid="admin-reject-request-btn"
+                                onClick={() => void handleResolveRequest(req, 'rejected')}
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900/70 text-rose-200 border border-rose-600/50 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <XCircle className="w-3 h-3" />
+                                <span>Отклонить</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {/* Две карточки: Шифр и Подвал */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                   {renderScopeCard('cipher', group.cipher)}
                   {renderScopeCard('basement', group.basement)}
                 </div>
+
+                {/* Сворачиваемая история изменений по конкретной паре */}
+                {pairPast.length > 0 && (
+                  <div className="pt-1 border-t border-slate-800/80">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedHistoryPairs((prev) => ({
+                          ...prev,
+                          [group.pairId]: !prev[group.pairId],
+                        }))
+                      }
+                      className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-slate-200 font-medium cursor-pointer"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      <span>История изменений ({pairPast.length})</span>
+                      {isHistoryExpanded ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+
+                    {isHistoryExpanded && (
+                      <div className="mt-2 space-y-1.5 text-[11px]">
+                        {pairPast.map((req) => (
+                          <div
+                            key={req.id}
+                            className="bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2 space-y-1"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`text-[10px] font-bold px-1.5 py-0.2 rounded border ${
+                                    req.status === 'approved'
+                                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                      : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                  }`}
+                                >
+                                  {CHANGE_REQUEST_STATUS_LABELS[req.status]}
+                                </span>
+                                <span className="text-slate-400">
+                                  {req.scope === 'cipher' ? 'Шифр' : 'Подвал'}
+                                </span>
+                                {req.comment && (
+                                  <span className="text-slate-500 truncate max-w-xs">
+                                    — {req.comment}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[10px] text-slate-500">
+                                {formatDateShort(req.resolvedAt || req.createdAt)}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {req.changes.map((c, i) => (
+                                <span
+                                  key={i}
+                                  className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-200 font-mono text-[10px]"
+                                >
+                                  {c.fieldLabel}: {c.currentValue || '—'} → {c.requestedValue}
+                                </span>
+                              ))}
+                            </div>
+                            {req.adminNote && (
+                              <div className="text-[10px] text-slate-400">
+                                Примечание: {req.adminNote}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             );
-          })}
-        </div>
+          };
+
+          if (categoryFilter === 'thermophysics') {
+            return (
+              <div className="space-y-3" data-testid="admin-group-thermophysics">
+                {thermophysicsPairs.map(renderPairCard)}
+              </div>
+            );
+          }
+
+          if (categoryFilter === 'ecology') {
+            return (
+              <div className="space-y-3" data-testid="admin-group-ecology">
+                {ecologyPairs.map(renderPairCard)}
+              </div>
+            );
+          }
+
+          return (
+            <div className="space-y-6">
+              {/* Группа 1: Теплофизика */}
+              <section className="space-y-3" data-testid="admin-group-thermophysics">
+                <div className="flex items-center justify-between gap-2 px-1 pb-1 border-b border-blue-500/30">
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-blue-300">
+                    <Flame className="w-4 h-4 text-blue-400" />
+                    <span>Теплофизика</span>
+                    <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-blue-500/15 border border-blue-500/30 text-blue-200">
+                      {thermophysicsPairs.length}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-slate-500 font-mono">CIPH- / BASE-</span>
+                </div>
+                {thermophysicsPairs.length === 0 ? (
+                  <div className="bg-slate-900/50 border border-dashed border-slate-800 rounded-xl p-4 text-center text-xs text-slate-500">
+                    В группе «Теплофизика» нет лицензий по текущему фильтру.
+                  </div>
+                ) : (
+                  <div className="space-y-3">{thermophysicsPairs.map(renderPairCard)}</div>
+                )}
+              </section>
+
+              {/* Группа 2: Экология (ключи начинаются на E) */}
+              <section className="space-y-3" data-testid="admin-group-ecology">
+                <div className="flex items-center justify-between gap-2 px-1 pb-1 border-b border-emerald-500/30">
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-300">
+                    <Leaf className="w-4 h-4 text-emerald-400" />
+                    <span>Экология — ключи начинаются на E</span>
+                    <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-200">
+                      {ecologyPairs.length}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-emerald-400/80 font-mono">
+                    ECIPH- / EBASE-
+                  </span>
+                </div>
+                {ecologyPairs.length === 0 ? (
+                  <div className="bg-slate-900/50 border border-dashed border-emerald-900/50 rounded-xl p-4 text-center text-xs text-slate-500">
+                    В группе «Экология» пока нет лицензий. Выберите «Экология (ключи на E)» в форме создания выше.
+                  </div>
+                ) : (
+                  <div className="space-y-3">{ecologyPairs.map(renderPairCard)}</div>
+                )}
+              </section>
+            </div>
+          );
+        })()
       )}
 
       {/* =====================================================================
