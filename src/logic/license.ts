@@ -195,7 +195,50 @@ export interface BuiltInKeyDef {
   ownerName: string;
 }
 
-export const BUILT_IN_KEYS: BuiltInKeyDef[] = [] /* очищено: строгая проверка через Единый Центр (thermophysics) */;
+export const BUILT_IN_KEYS: BuiltInKeyDef[] = [
+  {
+    scope: 'cipher',
+    code: 'CIPHER-DEMO-2026-X1',
+    hash: 'a85f04f1a20ae6e8158bcbb4e0e66416025ed594c36f93f13dcd9afcaca8ac64',
+    pairId: 'builtin-demo-1',
+    ownerName: 'Встроенный демо #1 (Теплофизика)',
+  },
+  {
+    scope: 'basement',
+    code: 'BASEMENT-DEMO-2026-B1',
+    hash: '112863d63d6329df7371829b3e7a4124a3bff1150d2262518021a6cc84fe6153',
+    pairId: 'builtin-demo-1',
+    ownerName: 'Встроенный демо #1 (Теплофизика: Подвал)',
+  },
+  {
+    scope: 'cipher',
+    code: 'BNTU-CIPHER-PASS-7K',
+    hash: '4ca58add106d5624fd35f406a8089ec3270edc670a63e32bb0a5fb8504f9ac0e',
+    pairId: 'builtin-bntu-2',
+    ownerName: 'Встроенный БНТУ #2',
+  },
+  {
+    scope: 'basement',
+    code: 'BNTU-BASEMENT-PASS-8Z',
+    hash: '107183db1be81fc5adf4e5cab5fb8de63d0f6988021eef3a4ef7975ca9a66bd2',
+    pairId: 'builtin-bntu-2',
+    ownerName: 'Встроенный БНТУ #2',
+  },
+  {
+    scope: 'cipher',
+    code: 'CALC-MASTER-BY-99',
+    hash: '78ac77a7893b9085eeffb7aa193ca086c6a73e40a45157d021200ae9353ecea9',
+    pairId: 'builtin-master-3',
+    ownerName: 'Встроенный Мастер #3',
+  },
+  {
+    scope: 'basement',
+    code: 'CELLAR-THERMAL-KEY-3',
+    hash: 'b40c1eb7605c5d0a94f2e691c7c51d62f5872c4ec06d1fd99969f140574a22a4',
+    pairId: 'builtin-master-3',
+    ownerName: 'Встроенный Мастер #3',
+  },
+];
 
 const STORAGE_KEYS: Record<LicenseScope, string> = {
   cipher: 'teplofiz_lic_cipher_v1',
