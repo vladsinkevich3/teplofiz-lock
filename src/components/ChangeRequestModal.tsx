@@ -53,6 +53,93 @@ import {
   sanitizeCreatorContact,
 } from '../logic/creatorSettings';
 
+// CENTRAL_VARIANT_DROPDOWNS_V1: выпадающие списки вариантов для запроса на изменение
+const THERMOPHYSICS_FIELD_VARIANTS: Record<string, string[]> = {
+  city: [
+    'Минск (t = -24 °C, z = 202 сут, t_от = -1.6 °C)',
+    'Брест (t = -22 °C, z = 186 сут, t_от = -0.5 °C)',
+    'Витебск (t = -26 °C, z = 212 сут, t_от = -2.2 °C)',
+    'Гомель (t = -24 °C, z = 197 сут, t_от = -1.3 °C)',
+    'Гродно (t = -23 °C, z = 197 сут, t_от = -1.0 °C)',
+    'Могилёв (t = -25 °C, z = 207 сут, t_от = -1.8 °C)',
+    'Полоцк (t = -26 °C, z = 214 сут, t_от = -2.3 °C)',
+    'Барановичи (t = -23 °C, z = 198 сут, t_от = -1.1 °C)',
+    'Пинск (t = -22 °C, z = 189 сут, t_от = -0.6 °C)',
+    'Борисов (t = -25 °C, z = 205 сут, t_от = -1.7 °C)',
+    'Мозырь (t = -24 °C, z = 195 сут, t_от = -1.1 °C)',
+    'Орша (t = -26 °C, z = 210 сут, t_от = -2.1 °C)',
+    'Лида (t = -23 °C, z = 199 сут, t_от = -1.2 °C)',
+    'Новополоцк (t = -26 °C, z = 214 сут, t_от = -2.3 °C)',
+    'Солигорск (t = -24 °C, z = 200 сут, t_от = -1.4 °C)',
+  ],
+  cityCode: [
+    'Г1 (Минск)',
+    'Г2 (Брест)',
+    'Г3 (Витебск)',
+    'Г4 (Гомель)',
+    'Г5 (Гродно)',
+    'Г6 (Могилёв)',
+    'Г7 (Барановичи)',
+    'Г8 (Бобруйск)',
+    'Г9 (Борисов)',
+    'Г10 (Лида)',
+    'Г11 (Мозырь)',
+    'Г12 (Новополоцк)',
+    'Г13 (Орша)',
+    'Г14 (Пинск)',
+    'Г15 (Полоцк)',
+    'Г16 (Солигорск)',
+  ],
+  buildingType: [
+    'Жилое (t_в = +18 °C)',
+    'Гостиница / общежитие (t_в = +18 °C)',
+    'Больница / лечебное учреждение (t_в = +20 °C)',
+    'Детский ясли-сад (t_в = +20 °C)',
+    'Общеобразовательная школа (t_в = +18 °C)',
+    'Административное здание (t_в = +18 °C)',
+    'Торговое предприятие (t_в = +16 °C)',
+  ],
+  buildingTypeId: [
+    'Жилое',
+    'Административное',
+    'Общественное',
+    'Школа',
+    'Детский сад',
+    'Больница',
+    'Производственное',
+  ],
+  wallCode: Array.from({ length: 30 }, (_, i) => 'С' + (i + 1)),
+  roofCode: Array.from({ length: 30 }, (_, i) => 'П' + (i + 1)),
+  basementCode: Array.from({ length: 20 }, (_, i) => 'ПТП' + (i + 1)),
+  insulationCode: Array.from({ length: 50 }, (_, i) => 'У' + (i + 1)),
+  windowCode: Array.from({ length: 44 }, (_, i) => 'О' + (i + 1)),
+  wallInsulation: [
+    'Минераловатные плиты (λ = 0.040 Вт/(м·°C))',
+    'Пенополистирол (λ = 0.038 Вт/(м·°C))',
+    'Экструдированный пенополистирол (λ = 0.034 Вт/(м·°C))',
+    'Стекловата (λ = 0.042 Вт/(м·°C))',
+    'Пеностекло (λ = 0.050 Вт/(м·°C))',
+  ],
+  roofInsulation: [
+    'Минераловатные жесткие плиты (λ = 0.042 Вт/(м·°C))',
+    'Экструдированный пенополистирол XPS (λ = 0.034 Вт/(м·°C))',
+    'Базальтовая вата высокой плотности (λ = 0.039 Вт/(м·°C))',
+    'PIR-плиты фольгированные (λ = 0.023 Вт/(м·°C))',
+  ],
+  windowType: [
+    'Двухкамерный стеклопакет (4M1-10-4M1-10-4M1, R = 0.55)',
+    'Двухкамерный с И-покрытием (4M1-10Ar-4M1-10Ar-И4, R = 0.72)',
+    'Однокамерный стеклопакет (4M1-16-4M1, R = 0.35)',
+    'Трёхкамерный энергоэффективный стеклопакет (R = 1.0)',
+  ],
+  basementType: ['Отапливаемый подвал', 'Неотапливаемый подвал', 'Техническое подполье', 'Полы по грунту'],
+  basementFloorArea: ['120 м²', '180 м²', '240 м²', '320 м²', '450 м²', '600 м²'],
+  basementPerimeter: ['12 м', '15 м', '18 м', '24 м', '30 м', '36 м'],
+  floorsCount: ['1', '2', '3', '4', '5', '9', '12', '16'],
+  floors: ['1', '2', '3', '4', '5', '9', '12', '16'],
+};
+// END_CENTRAL_VARIANT_DROPDOWNS_V1
+
 interface ChangeRequestModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -99,6 +186,7 @@ export const ChangeRequestModal: React.FC<ChangeRequestModalProps> = ({
   const [requesterContact, setRequesterContact] = useState('');
   const [comment, setComment] = useState('');
   const [rows, setRows] = useState<DraftRow[]>([]);
+  const [customRowUids, setCustomRowUids] = useState<Record<string, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastSubmitted, setLastSubmitted] = useState<{
@@ -532,7 +620,53 @@ export const ChangeRequestModal: React.FC<ChangeRequestModalProps> = ({
                               <label className="block text-[10px] text-amber-300 font-semibold mb-1">
                                 Новое значение (на что поменять) *
                               </label>
-                              <input
+                              {/* CENTRAL_TEPLO_DROPDOWN_V2 */}
+                              {THERMOPHYSICS_FIELD_VARIANTS[row.fieldKey] ? (
+                                <div className="space-y-1">
+                                  <select
+                                    data-testid={`change-request-variant-select-${idx}`}
+                                    value={
+                                      customRowUids[row.uid]
+                                        ? '__CUSTOM__'
+                                        : THERMOPHYSICS_FIELD_VARIANTS[row.fieldKey].includes(row.requestedValue)
+                                        ? row.requestedValue
+                                        : row.requestedValue
+                                        ? '__CUSTOM__'
+                                        : ''
+                                    }
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      if (val === '__CUSTOM__') {
+                                        setCustomRowUids((prev) => ({ ...prev, [row.uid]: true }));
+                                        setRows((prev) =>
+                                          prev.map((x) =>
+                                            x.uid === row.uid ? { ...x, requestedValue: '', isCustomProposal: true } : x
+                                          )
+                                        );
+                                      } else {
+                                        setCustomRowUids((prev) => ({ ...prev, [row.uid]: false }));
+                                        setRows((prev) =>
+                                          prev.map((x) =>
+                                            x.uid === row.uid ? { ...x, requestedValue: val, isCustomProposal: false } : x
+                                          )
+                                        );
+                                      }
+                                    }}
+                                    className="w-full bg-slate-900 border border-amber-500/50 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-amber-400"
+                                  >
+                                    <option value="">Выберите вариант из списка...</option>
+                                    {THERMOPHYSICS_FIELD_VARIANTS[row.fieldKey].map((opt) => (
+                                      <option key={opt} value={opt}>
+                                        {opt}
+                                      </option>
+                                    ))}
+                                    <option value="__CUSTOM__">Предложить своё изменение...</option>
+                                  </select>
+                                  {(customRowUids[row.uid] ||
+                                    (Boolean(row.requestedValue) &&
+                                      !THERMOPHYSICS_FIELD_VARIANTS[row.fieldKey].includes(row.requestedValue))) && (
+                                    <div className="space-y-1">
+                                      <input
                                 type="text"
                                 data-testid={`change-request-value-input-${idx}`}
                                 value={row.requestedValue}
@@ -549,6 +683,32 @@ export const ChangeRequestModal: React.FC<ChangeRequestModalProps> = ({
                                 maxLength={250}
                                 className="w-full bg-slate-900 border border-amber-500/50 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
                               />
+                                      <div className="text-[10px] text-amber-300/90">
+                                        Своё предложение всегда направляется на ручную проверку администратору.
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <input
+                                type="text"
+                                data-testid={`change-request-value-input-${idx}`}
+                                value={row.requestedValue}
+                                onChange={(e) =>
+                                  setRows((prev) =>
+                                    prev.map((x) =>
+                                      x.uid === row.uid
+                                        ? { ...x, requestedValue: e.target.value }
+                                        : x
+                                    )
+                                  )
+                                }
+                                placeholder={preset?.placeholder || 'Введите новое значение'}
+                                maxLength={250}
+                                className="w-full bg-slate-900 border border-amber-500/50 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
+                              />
+                              )}
+                              {/* END_CENTRAL_TEPLO_DROPDOWN_V2 */}
                             </div>
                           </div>
                         </div>
