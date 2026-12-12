@@ -84,7 +84,6 @@ import {
   fetchCreatorContactFromCloud,
   subscribeCreatorContactAutoRefresh,
 } from './logic/creatorSettings';
-import { useEffect, useRef, useState } from 'react';
 
 const TUNING_OVERRIDE_KEYS: ReadonlyArray<keyof CalculationOverrides> = [
   'wallVaporBarrier',
