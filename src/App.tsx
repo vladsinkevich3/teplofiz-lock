@@ -67,6 +67,9 @@ import {
   updateLicenseParamsCloud,
   activateLicenseWithCloud,
   loadCentralLicenseByKeyForAdmin,
+  getCentralCloudflareConfig,
+  isCloudflareAdminSignedIn,
+  loginCentralCloudflareAdmin,
 } from './logic/firebaseLicense';
 import {
   auth,
@@ -79,7 +82,9 @@ import {
   getSafeTelegramUrl,
   subscribeCreatorContactChanges,
   fetchCreatorContactFromCloud,
+  subscribeCreatorContactAutoRefresh,
 } from './logic/creatorSettings';
+import { useEffect, useRef, useState } from 'react';
 
 const TUNING_OVERRIDE_KEYS: ReadonlyArray<keyof CalculationOverrides> = [
   'wallVaporBarrier',
@@ -180,6 +185,15 @@ function loadInitialCipher(): DecodedCipher {
 }
 
 export default function App() {
+  // CENTRAL_CF_ADMIN_PROMPT_STATE_V1
+  const [showCfAdminPrompt, setShowCfAdminPrompt] = useState(false);
+  const [cfAdminPromptPw, setCfAdminPromptPw] = useState('');
+  const [cfAdminPromptErr, setCfAdminPromptErr] = useState<string | null>(null);
+  const [cfAdminPromptBusy, setCfAdminPromptBusy] = useState(false);
+  const [cfPendingRetryAction, setCfPendingRetryAction] = useState<(() => void) | null>(null);
+  // END_CENTRAL_CF_ADMIN_PROMPT_STATE_V1
+  // CENTRAL_CREATOR_SYNC_EFFECT_V1: авто-синхронизация контактов автора из ЕЦУЛ
+  useEffect(() => subscribeCreatorContactAutoRefresh(), []);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus>(() => getLicenseStatus());
   const [isMasterMode, setIsMasterMode] = useState<boolean>(() => isMasterLicenseActive());
   const [cipherKeyHash, setCipherKeyHash] = useState<string | null>(() =>
@@ -1719,6 +1733,93 @@ export default function App() {
       />
 
       {/* Модальное окно управления доступом и лицензиями (Шифр и Подвал) */}
+      {/* CENTRAL_CF_ADMIN_PROMPT_MODAL_V1 */}
+      {showCfAdminPrompt && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm print:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Авторизация ЕЦУЛ"
+        >
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-5 space-y-3.5 shadow-2xl text-xs text-slate-100">
+            <h3 className="text-sm font-bold text-white">Подтверждение прав администратора ЕЦУЛ</h3>
+            <p className="text-slate-300 leading-relaxed">
+              Введите пароль администратора Cloudflare Worker ЕЦУЛ, чтобы сохранить расчёт пользователя напрямую в облако без Google-авторизации.
+            </p>
+            <input
+              type="password"
+              autoFocus
+              value={cfAdminPromptPw}
+              onChange={(e) => setCfAdminPromptPw(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && cfAdminPromptPw.trim() && !cfAdminPromptBusy) {
+                  e.preventDefault();
+                  setCfAdminPromptBusy(true);
+                  setCfAdminPromptErr(null);
+                  void loginCentralCloudflareAdmin(cfAdminPromptPw)
+                    .then((res) => {
+                      if (res.success) {
+                        const retry = cfPendingRetryAction;
+                        setCfPendingRetryAction(null);
+                        setShowCfAdminPrompt(false);
+                        setCfAdminPromptPw('');
+                        retry?.();
+                      } else {
+                        setCfAdminPromptErr(res.message || 'Неверный пароль администратора ЕЦУЛ.');
+                      }
+                    })
+                    .finally(() => setCfAdminPromptBusy(false));
+                }
+              }}
+              placeholder="Пароль Worker ЕЦУЛ..."
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+            />
+            {cfAdminPromptErr && (
+              <div className="text-rose-300 text-[11px]">{cfAdminPromptErr}</div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={cfAdminPromptBusy}
+                onClick={() => {
+                  setShowCfAdminPrompt(false);
+                  setCfPendingRetryAction(null);
+                  setCfAdminPromptErr(null);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                disabled={cfAdminPromptBusy || !cfAdminPromptPw.trim()}
+                onClick={() => {
+                  setCfAdminPromptBusy(true);
+                  setCfAdminPromptErr(null);
+                  void loginCentralCloudflareAdmin(cfAdminPromptPw)
+                    .then((res) => {
+                      if (res.success) {
+                        const retry = cfPendingRetryAction;
+                        setCfPendingRetryAction(null);
+                        setShowCfAdminPrompt(false);
+                        setCfAdminPromptPw('');
+                        retry?.();
+                      } else {
+                        setCfAdminPromptErr(res.message || 'Неверный пароль администратора ЕЦУЛ.');
+                      }
+                    })
+                    .finally(() => setCfAdminPromptBusy(false));
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                {cfAdminPromptBusy ? 'Проверка...' : 'Войти и сохранить'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* END_CENTRAL_CF_ADMIN_PROMPT_MODAL_V1 */}
+
       <LicenseModal
         isOpen={isLicenseModalOpen}
         initialScope={licenseModalScope}
