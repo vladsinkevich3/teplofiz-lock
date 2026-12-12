@@ -100,6 +100,11 @@ import {
   resolveChangeRequestCloud,
   deleteChangeRequestCloud,
   logAdminManualChangeCloud,
+  getCentralCloudflareConfig,
+  isCloudflareAdminSignedIn,
+  loginCentralCloudflareAdmin,
+  logoutCentralCloudflareAdmin,
+  subscribeCloudflareAdminSession,
 } from '../logic/firebaseLicense';
 import {
   LicenseChangeRequest,
@@ -146,6 +151,7 @@ import { VaporBarrierEditor } from './VaporBarrierEditor';
 import { CalculationOverridesEditor } from './CalculationOverridesEditor';
 import { BASEMENT_OVERRIDE_KEYS } from './BasementCalculator';
 import { AdminCreatorContactCard } from './AdminCreatorContactCard';
+import { useEffect, useState } from 'react';
 
 const ADMIN_SESSION_KEY = 'teplofiz_admin_unlocked_v1';
 
@@ -323,7 +329,95 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const [isSavingParams, setIsSavingParams] = useState(false);
   const [isFullOverridesOpen, setIsFullOverridesOpen] = useState(false);
 
-  const isCloudAdmin = isSignedInAdmin(fbUser);
+  // CENTRAL_CF_ADMIN_STATE_V2
+  const [cfAdminSignedIn, setCfAdminSignedIn] = useState<boolean>(() => isCloudflareAdminSignedIn());
+  const [cfAdminPwInput, setCfAdminPwInput] = useState('');
+  const [cfAdminAuthBusy, setCfAdminAuthBusy] = useState(false);
+  const [cfAdminAuthErr, setCfAdminAuthErr] = useState<string | null>(null);
+  useEffect(() => {
+    return subscribeCloudflareAdminSession((signed) => {
+      setCfAdminSignedIn(signed);
+      if (signed) setCfAdminAuthErr(null);
+    });
+  }, []);
+  // END_CENTRAL_CF_ADMIN_STATE_V2
+  // CENTRAL_CF_ADMIN_BAR_V2
+  const renderCentralCfAdminBar = () => {
+    const _cfg = getCentralCloudflareConfig();
+    if (!_cfg.workerUrl) return null;
+    if (cfAdminSignedIn) {
+      return (
+        <div className="bg-emerald-950/40 border border-emerald-500/40 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="text-emerald-200">
+            <span className="font-semibold text-white">ЕЦУЛ (Cloudflare D1) подключён:</span>{' '}
+            лицензии и заявки автоматически синхронизируются с Единым Центром.
+          </div>
+          <button
+            type="button"
+            onClick={() => logoutCentralCloudflareAdmin()}
+            className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium cursor-pointer"
+          >
+            Выйти из ЕЦУЛ
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div className="bg-amber-950/40 border border-amber-500/40 rounded-xl p-3 space-y-2 text-xs">
+        <div className="font-semibold text-amber-200">
+          Подключение админки к Единому Центру (Cloudflare Workers + D1)
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="password"
+            value={cfAdminPwInput}
+            onChange={(e) => setCfAdminPwInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && cfAdminPwInput.trim() && !cfAdminAuthBusy) {
+                e.preventDefault();
+                setCfAdminAuthBusy(true);
+                setCfAdminAuthErr(null);
+                void loginCentralCloudflareAdmin(cfAdminPwInput)
+                  .then((res) => {
+                    if (res.success) {
+                      setCfAdminPwInput('');
+                    } else {
+                      setCfAdminAuthErr(res.message || 'Неверный пароль ЕЦУЛ.');
+                    }
+                  })
+                  .finally(() => setCfAdminAuthBusy(false));
+              }
+            }}
+            placeholder="Пароль администратора Worker ЕЦУЛ..."
+            className="flex-1 min-w-[200px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
+          />
+          <button
+            type="button"
+            disabled={cfAdminAuthBusy || !cfAdminPwInput.trim()}
+            onClick={() => {
+              setCfAdminAuthBusy(true);
+              setCfAdminAuthErr(null);
+              void loginCentralCloudflareAdmin(cfAdminPwInput)
+                .then((res) => {
+                  if (res.success) {
+                    setCfAdminPwInput('');
+                  } else {
+                    setCfAdminAuthErr(res.message || 'Неверный пароль ЕЦУЛ.');
+                  }
+                })
+                .finally(() => setCfAdminAuthBusy(false));
+            }}
+            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+          >
+            {cfAdminAuthBusy ? 'Вход...' : 'Подключиться к ЕЦУЛ'}
+          </button>
+        </div>
+        {cfAdminAuthErr && <div className="text-rose-300 text-[11px]">{cfAdminAuthErr}</div>}
+      </div>
+    );
+  };
+  // END_CENTRAL_CF_ADMIN_BAR_V2
+  const isCloudAdmin = Boolean(cfAdminSignedIn || isSignedInAdmin(fbUser));
   const activeMode: 'cloud' | 'local' = isCloudAdmin ? 'cloud' : 'local';
   const records = isCloudAdmin ? cloudLicenses : localLicenses;
   const activeRequests = isCloudAdmin ? cloudRequests : localRequests;
@@ -378,7 +472,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       }
     );
     return unsub;
-  }, [isUnlocked, isCloudAdmin]);
+  }, [isUnlocked, isCloudAdmin, cfAdminSignedIn]);
 
   // Облачная подписка на запросы пользователей на изменение (/change_requests)
   useEffect(() => {
@@ -397,7 +491,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
       }
     );
     return unsub;
-  }, [isUnlocked, isCloudAdmin]);
+  }, [isUnlocked, isCloudAdmin, cfAdminSignedIn]);
 
   // Мгновенное уведомление (звук + Browser Notification) при поступлении НОВОГО запроса
   useEffect(() => {
@@ -443,6 +537,11 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
   const handleUnlockSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (verifyAdminPanelPassword(passwordInput)) {
+    // CENTRAL_CF_ADMIN_TAB_LOGIN_V1: параллельный вход в ЕЦУЛ Cloudflare D1 по паролю
+    void loginCentralCloudflareAdmin(passwordInput).then((res) => {
+      if (!res.success && res.message) setCfAdminAuthErr(res.message);
+    }).catch(() => {});
+    // END_CENTRAL_CF_ADMIN_TAB_LOGIN_V1
       setIsUnlocked(true);
       setPasswordError(null);
       setPasswordInput('');
@@ -472,7 +571,7 @@ export const AdminLicensesTab: React.FC<AdminLicensesTabProps> = ({
     setCloudErrorKind(null);
     try {
       const user = await signInAdminWithGoogle();
-      if (!isSignedInAdmin(user)) {
+      if ((!cfAdminSignedIn && !isSignedInAdmin(user))) {
         setCloudErrorKind('other');
         setCloudError(
           `Вы вошли как ${user.email || 'неизвестный аккаунт'}. Облачное управление доступно только для ${ADMIN_EMAIL}.`
