@@ -151,7 +151,6 @@ import { VaporBarrierEditor } from './VaporBarrierEditor';
 import { CalculationOverridesEditor } from './CalculationOverridesEditor';
 import { BASEMENT_OVERRIDE_KEYS } from './BasementCalculator';
 import { AdminCreatorContactCard } from './AdminCreatorContactCard';
-import { useEffect, useState } from 'react';
 
 const ADMIN_SESSION_KEY = 'teplofiz_admin_unlocked_v1';
 
