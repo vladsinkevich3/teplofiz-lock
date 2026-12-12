@@ -1459,23 +1459,23 @@ export async function createLicensePairCloud(
   notes = '',
   options: CreateLicensePairOptions = {}
 ): Promise<{
+ cipherCode: string; basementCode: string; pairId: string; category: LicenseCategory }> {
   // CENTRAL_CF_ADMIN_CREATE_V2
   if (getCentralCloudflareConfig().workerUrl && isCloudflareAdminSignedIn()) {
     const payload = typeof ownerName === 'object' && ownerName !== null
       ? { subject: 'teplofiz', ...ownerName }
       : { ownerName: String(ownerName || 'Пользователь'), scope: notes, notes: options, subject: 'teplofiz' };
     const res = await postAdminCloudflareCreateLicense(payload);
-    return {
+    return ({
       ...res,
       cipherCode: res?.keyCode,
       basementCode: res?.keyCode,
       keyCode: res?.keyCode,
       keyHash: res?.keyHash,
       pairId: res?.pairId,
-    };
+    }) as any;
   }
   // END_CENTRAL_CF_ADMIN_CREATE_V2
- cipherCode: string; basementCode: string; pairId: string; category: LicenseCategory }> {
   const uid = requireCloudAdminUid();
   if (!db) throw new Error('Firestore не инициализирован.');
 
